@@ -1,8 +1,13 @@
 """Shared presentation layer for the CashFlow Engine UI."""
 import re
 
-GLOBAL_STYLES = """<style id="cfe-ui-refresh">\n.cfe-site-brand{display:flex;align-items:center;justify-content:flex-start;margin:0 0 12px;padding:4px 2px}.cfe-site-brand img{display:block;width:154px;height:auto;max-height:112px;object-fit:contain}@media(max-width:600px){.cfe-site-brand{margin-bottom:8px}.cfe-site-brand img{width:132px;max-height:96px}}
-.cfe-brand-lockup{display:flex;align-items:center;gap:18px;min-width:0}.cfe-brand-lockup img{display:block;width:170px;height:auto;max-height:124px;object-fit:contain}.cfe-brand-lockup .brand-subtitle{margin:0;color:#5b747a;font-size:.94rem}@media(max-width:600px){.cfe-brand-lockup{gap:12px}.cfe-brand-lockup img{width:132px;max-height:98px}.cfe-brand-lockup .brand-subtitle{font-size:.82rem}}
+from .brand import BRAND_LOGO_IMG
+
+GLOBAL_STYLES = """<style id="cfe-ui-refresh">\n.cfe-site-brand{display:flex;align-items:center;margin:0 0 12px;padding:4px 2px}
+.cfe-brand-lockup{max-width:100%;min-width:0}
+.cfe-brand-logo{display:block;width:288px;max-width:100%;height:auto;aspect-ratio:72/11;object-fit:cover}
+.cfe-auth-brand{margin-bottom:16px}
+@media(max-width:600px){.cfe-site-brand{margin-bottom:8px}.cfe-brand-logo{width:248px}}
 :root{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#173642;background:#f9fcfc;color-scheme:light;--ink:#173642;--muted:#627780;--line:#e1ebec;--card:#fff}
 *,*::before,*::after{box-sizing:border-box}html{min-width:320px;scroll-behavior:smooth}body{margin:0!important;color:var(--ink);background:radial-gradient(ellipse at top,#edf8f5,#f9fcfc 560px);line-height:1.55}main{width:min(1180px,100%);margin-inline:auto}
 h1,h2,h3,h4{color:#153b47;line-height:1.25;letter-spacing:-.025em}h1{font-size:clamp(1.65rem,3vw,2.25rem)}h2{font-size:clamp(1.08rem,2vw,1.28rem)}a{color:#086d75;text-underline-offset:.18em}a:hover{color:#064e55}
@@ -18,7 +23,7 @@ table{width:100%;border-collapse:separate;border-spacing:0;overflow:hidden;borde
 .cfe-home-intro{margin:0 0 16px;color:var(--muted)}#metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch;margin:16px 0 20px}#metrics .cfe-safe-hero{grid-column:span 2;grid-row:span 2;padding:clamp(20px,3vw,30px);background:linear-gradient(135deg,#e1f2e9,#f4fbf7);border-color:#b8dfc9;display:flex;flex-direction:column;justify-content:center}#metrics .cfe-safe-hero span{color:#176747;font-size:.82rem;letter-spacing:.055em;text-transform:uppercase}#metrics .cfe-safe-hero strong{color:#145a3b;font-size:clamp(2rem,4vw,3rem);line-height:1.15}
 #metrics .cfe-attention-metric{background:#fff8e9;border-color:#efd9a9}#metrics .cfe-attention-metric strong{color:#885b13}#cfe-at-a-glance{margin:-4px 0 20px;border:1px solid var(--line);border-radius:12px;background:#ffffffc9}#cfe-at-a-glance summary{padding:12px 15px;color:#355560;font-weight:750;cursor:pointer}#cfe-at-a-glance .metrics{padding:0 12px 12px;margin:0;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
 #cfe-home-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 20px}.cfe-action-card{display:flex;align-items:center;gap:12px;min-width:0;padding:15px;border:1px solid var(--line);border-radius:14px;background:white;text-decoration:none!important}.cfe-action-icon{display:grid;place-items:center;flex:0 0 40px;height:40px;border-radius:12px;background:#e4f2ef;color:#155b60;font-size:1.1rem;font-weight:850}.cfe-action-card strong{display:block;color:#173642;font-size:.94rem}.cfe-action-card small{display:block;color:var(--muted);font-size:.82rem}
-.cfe-explanation{margin-top:12px;padding:12px;border:1px solid #dce9e7;border-radius:10px;background:#f7fbfa;color:#49636b;font-size:.9rem}.cfe-forecast-warning{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px;padding:14px 16px;border:1px solid #e8bd78;border-radius:12px;background:#fff4df;color:#75450a}.cfe-forecast-warning strong{display:block;color:#75450a}.cfe-forecast-warning a{flex:0 0 auto;font-weight:800;color:#75450a}#dashboard-cash-snapshot-status.cfe-needs-attention{display:block;padding:10px 12px;border-radius:9px;background:#fff4e5;color:#85500b}
+.cfe-explanation{margin-top:12px;padding:12px;border:1px solid #dce9e7;border-radius:10px;background:#f7fbfa;color:#49636b;font-size:.9rem}.cfe-forecast-warning{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px;padding:14px 16px;border:1px solid #e8bd78;border-radius:12px;background:#fff4df;color:#75450a}.cfe-forecast-warning[hidden]{display:none}.cfe-forecast-warning strong{display:block;color:#75450a}.cfe-forecast-warning a{flex:0 0 auto;font-weight:800;color:#75450a}#dashboard-cash-snapshot-status.cfe-needs-attention{display:block;padding:10px 12px;border-radius:9px;background:#fff4e5;color:#85500b}
 @media(max-width:850px){#metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#cfe-home-actions{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){body{padding:12px 12px 86px!important}main{width:100%}.cfe-global-nav{position:fixed;z-index:50;left:8px;right:8px;bottom:8px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;margin:0;padding:7px;border:1px solid #cddfdf;border-radius:16px;background:#fffffff5;box-shadow:0 8px 32px #173d4430}.cfe-global-nav>a,.cfe-more summary{min-width:0;min-height:46px;padding:7px 2px;font-size:.75rem;text-align:center}.cfe-more summary:after{display:none}.cfe-more[open] .cfe-more-menu{position:fixed;right:8px;bottom:68px;top:auto;max-height:60vh;overflow:auto;min-width:min(260px,calc(100vw - 16px))}.card{padding:16px}#metrics{gap:8px}#metrics .cfe-safe-hero{grid-column:1/-1;grid-row:auto;padding:21px}#metrics .cfe-safe-hero strong{font-size:2.4rem}#cfe-at-a-glance .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#cfe-home-actions{grid-template-columns:1fr;gap:8px}table{display:block;overflow-x:auto;white-space:nowrap}.grid{grid-template-columns:minmax(0,1fr)!important}}
 
@@ -34,48 +39,19 @@ INTERACTION_SCRIPT = """<script id="cfe-ui-interactions">
  markCurrent();
  const home=!!document.getElementById('dashboard-cash-snapshot-form');
  if(!home)return;
- const intro=document.querySelector('main>p.muted');
- if(intro){intro.classList.add('cfe-home-intro');intro.textContent='Your household money at a glance. Start with current cash, reserved obligations, and what is spendable across the next three months.';}
  const nav=document.querySelector('nav[aria-label="Main navigation"]');
  if(nav&&!nav.classList.contains('cfe-global-nav')){
   const replacement=document.createElement('nav');replacement.className='cfe-global-nav';replacement.setAttribute('aria-label','Main navigation');
   replacement.innerHTML='<a href="/">Home</a><a href="/checklist">Checklist</a><a href="/transactions">Activity</a><details class="cfe-more"><summary>More</summary><div class="cfe-more-menu"><a href="/pay-periods">Three-month pay-period forecast</a><a href="/setup">Household &amp; income</a><a href="/bills">Bills &amp; debt</a><a href="/savings">Savings goals</a><a href="/pay-period-settings">Pay period settings</a><a href="/settings-data">Settings &amp; data</a><a href="/account">Account settings</a><a href="/logout">Log out</a></div></details>';
   nav.replaceWith(replacement);markCurrent();
  }
- const metrics=document.getElementById('metrics');let arranging=false;
- function arrangeMetrics(){
-  if(!metrics||arranging)return;arranging=true;const observer=window.__cfeMetricsObserver;if(observer)observer.disconnect();
-  const cards=Array.from(metrics.querySelectorAll('.metric'));
-  if(cards.length){
-   const maximum=cards.find(c=>(c.querySelector('span')?.textContent||'').toLowerCase().includes('maximum spendable'));
-   const warnings=cards.find(c=>(c.querySelector('span')?.textContent||'').toLowerCase().includes('pay-period warnings'));
-   if(maximum){maximum.classList.add('cfe-safe-hero');metrics.prepend(maximum);}
-   if(warnings){warnings.classList.add('cfe-attention-metric','cfe-pay-period-warning-metric');if(maximum)maximum.after(warnings);else metrics.prepend(warnings);}
-   // Keep current cash, reserved cash, maximum spendable, and target-preserving
-   // spendable visible together at the top of the dashboard.
-  }
-  syncForecastWarning();
-  if(observer)observer.observe(metrics,{childList:true,subtree:true});arranging=false;
- }
- function syncForecastWarning(){
-  const gap=metrics&&metrics.querySelector('.cfe-pay-period-warning-metric');
-  const value=gap&&gap.querySelector('strong');
-  const numeric=value?parseInt(value.textContent||'0',10):0;
-  let warning=document.getElementById('cfe-forecast-warning');
-  if(!Number.isFinite(numeric)||numeric<=0){if(warning)warning.remove();return;}
-  if(!warning){warning=document.createElement('section');warning.id='cfe-forecast-warning';warning.className='cfe-forecast-warning';warning.setAttribute('role','status');const content=document.createElement('div');const heading=document.createElement('strong');heading.textContent='Pay-period warnings need review';const message=document.createElement('span');message.className='cfe-forecast-warning-amount';content.append(heading,message);const link=document.createElement('a');link.href='/pay-periods';link.textContent='Review pay-period forecast →';warning.append(content,link);const intro=document.querySelector('.cfe-home-intro');if(intro)intro.after(warning);else metrics.before(warning);}
-  const amount=warning.querySelector('.cfe-forecast-warning-amount');if(amount)amount.textContent='The next three months contain '+numeric+' cash, bill-funding, or target warning(s).';
- }
- if(metrics){const observer=new MutationObserver(()=>arrangeMetrics());window.__cfeMetricsObserver=observer;observer.observe(metrics,{childList:true,subtree:true});if(metrics.children.length)arrangeMetrics();}
  const actions=document.createElement('div');actions.id='cfe-home-actions';actions.setAttribute('aria-label','Quick actions');
- actions.innerHTML='<a class="cfe-action-card" href="/checklist"><span class="cfe-action-icon" aria-hidden="true">✓</span><span><strong>This week’s checklist</strong><small>Review bills and money tasks</small></span></a><a class="cfe-action-card" href="/transactions"><span class="cfe-action-icon" aria-hidden="true">＋</span><span><strong>Record money in or out</strong><small>Add or review a transaction</small></span></a><a class="cfe-action-card" href="/pay-periods"><span class="cfe-action-icon" aria-hidden="true">↗</span><span><strong>Review pay-period forecast</strong><small>See the next three months of cash needs</small></span></a>';
+ actions.innerHTML='<a class="cfe-action-card" href="/checklist"><span class="cfe-action-icon" aria-hidden="true">✓</span><span><strong>This week’s checklist</strong></span></a><a class="cfe-action-card" href="/transactions"><span class="cfe-action-icon" aria-hidden="true">＋</span><span><strong>Record money in or out</strong></span></a><a class="cfe-action-card" href="/pay-periods"><span class="cfe-action-icon" aria-hidden="true">↗</span><span><strong>Review pay-period forecast</strong></span></a>';
  const status=document.getElementById('status');if(status)status.after(actions);
  const cashStatus=document.getElementById('dashboard-cash-snapshot-status');
  function updateCashStatus(){if(cashStatus){const t=(cashStatus.textContent||'').toLowerCase();cashStatus.classList.toggle('cfe-needs-attention',t.includes('out of date')||t.includes('no cash snapshot'));}}
  if(cashStatus){new MutationObserver(updateCashStatus).observe(cashStatus,{childList:true,characterData:true,subtree:true});updateCashStatus();}
- const payPeriod=document.getElementById('pay-period-summary');
- function addExplanation(){if(!payPeriod||payPeriod.querySelector('.cfe-explanation'))return;const details=document.createElement('details');details.className='cfe-explanation';const summary=document.createElement('summary');summary.textContent='How is maximum spendable calculated?';details.appendChild(summary);const p=document.createElement('p');p.textContent='Maximum spendable is the lowest projected ending cash across the rolling three-month pay-period forecast, clamped at zero. Spendable while keeping your target subtracts your soft end-of-period target; the target itself is not reserved. The forecast reserves scheduled bills, savings contributions, and planned debt payments, groups close paychecks into the period starting on the group’s last payday, and checks bill funding by due date. Forecast amounts are estimates, not a bank balance guarantee.';details.appendChild(p);payPeriod.appendChild(details);}
- if(payPeriod){new MutationObserver(addExplanation).observe(payPeriod,{childList:true});addExplanation();}
+
 })();
 </script>"""
 
@@ -96,7 +72,7 @@ def enhance_html(html: str, *, include_navigation: bool = True) -> str:
     if not is_home and include_navigation and 'aria-label="Main navigation"' not in html:
         match = re.search(r"<body(?:\s[^>]*)?>", html, re.I)
         if match:
-            brand_header = '<header class="cfe-site-brand"><img src="/brand/logo.svg" alt="Cash Flow Engine" width="154" height="112"></header>'
+            brand_header = f'<header class="cfe-site-brand">{BRAND_LOGO_IMG}</header>'
             html = html[:match.end()] + "\n" + brand_header + "\n" + GLOBAL_NAV + "\n" + html[match.end():]
     body_close = re.search(r"</body\s*>", html, re.I)
     if body_close and 'id="cfe-ui-interactions"' not in html:

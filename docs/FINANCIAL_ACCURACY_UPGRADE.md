@@ -321,3 +321,12 @@ Historical weekly/buffer phases above remain for project history only. The pay-p
 - [x] Remove the Sunday weekly email report and systemd units; disable/remove those units during the next application update on existing Pi installations.
 - [x] Keep weekly calculations only where existing internal checklist/reminder workflows still depend on them.
 - [x] Remove automatic dark-mode styling and brighten the light theme.
+
+## Pay-period reconciliation and dashboard follow-up
+
+- [x] Match each recorded paycheck to one scheduled occurrence, including early receipts already in current cash.
+- [x] Apply linked bill payments to one occurrence and reserve only the remaining balance.
+- [x] Apply recorded card payments to their nearest monthly due-date cycle and preserve unpaid planned amounts.
+- [x] Remember automatic postings independently of their editable ledger entries so undo survives refresh.
+- [x] Count future pay periods through the savings deadline while keeping the visible report at three months.
+- [x] Show the spending limit, carry-forward requirement, and remaining bills directly on the dashboard and forecast.

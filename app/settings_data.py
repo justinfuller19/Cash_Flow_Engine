@@ -16,6 +16,7 @@ FINANCIAL_TABLES = (
     "plan_items",
     "payday_plans",
     "transactions",
+    "scheduled_ledger_posts",
     "income_sources",
     "bills",
     "credit_cards",

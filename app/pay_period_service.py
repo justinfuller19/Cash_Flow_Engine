@@ -13,7 +13,7 @@ from .pay_period_forecast import (
     project_debt_schedule,
     bill_funding_shortfalls_from_forecast,
 )
-from .pay_periods import group_paychecks, period_for_due_date
+from .pay_periods import group_paychecks
 
 
 def _add_months(day: date, months: int) -> date:
@@ -92,6 +92,58 @@ def _build_periods(payday_dates: set[date], today: date, horizon_end: date, wind
             "synthetic_current_period": False,
         })
     return result
+
+
+AUTO_POST_NOTE = "Automatically posted to the internal ledger; edit or delete to correct."
+
+
+def _match_paychecks(occurrences: list[dict], transactions: list[dict]) -> dict[int, dict]:
+    """Match each ledger entry to at most one paycheck, preferring explicit links."""
+    candidates = []
+    for tx in transactions:
+        tx_day = _as_date(tx["transaction_date"])
+        description = (tx.get("description") or "").lower()
+        matching = [item for item in occurrences if abs((item["date"] - tx_day).days) <= 2]
+        if tx["linked_obligation_type"] == "income":
+            eligible = [item for item in matching if item["income_source_id"] == tx["linked_obligation_id"]]
+        elif tx["linked_obligation_type"] is None:
+            same_amount = [item for item in matching if item["amount_cents"] == tx["amount_cents"]]
+            eligible = [item for item in same_amount if item["name"].strip().lower() in description]
+            if not eligible and "paycheck" in description and len(same_amount) == 1:
+                eligible = same_amount
+        else:
+            continue
+        candidates.extend(
+            (tx["linked_obligation_type"] is None, abs((item["date"] - tx_day).days),
+             tx["id"], item["date"], item["income_source_id"], item)
+            for item in eligible
+        )
+    matched = {}
+    used_occurrences = set()
+    for _, _, tx_id, day, source_id, item in sorted(candidates, key=lambda candidate: candidate[:-1]):
+        occurrence = (source_id, day)
+        if tx_id not in matched and occurrence not in used_occurrences:
+            matched[tx_id] = item
+            used_occurrences.add(occurrence)
+    return matched
+
+
+def _bill_paid_by_occurrence(bill: dict, due_dates: list[date], transactions: list[dict]) -> dict[date, int]:
+    """Assign each linked payment to its nearest eligible due date once."""
+    flex = bill["flexible_window_days"] or 0
+    paid: dict[date, int] = {}
+    for tx in transactions:
+        if tx["linked_obligation_type"] != "bill" or tx["linked_obligation_id"] != bill["id"]:
+            continue
+        paid_on = _as_date(tx["transaction_date"])
+        nearest = min(
+            (due for due in due_dates if -max(7, flex) <= (paid_on - due).days <= flex),
+            key=lambda due: (abs((paid_on - due).days), due),
+            default=None,
+        )
+        if nearest is not None:
+            paid[nearest] = paid.get(nearest, 0) + abs(tx["amount_cents"])
+    return paid
 
 
 def build_pay_period_forecast(db, today: date | None = None) -> dict:
@@ -191,96 +243,34 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
         (today.isoformat(), horizon_end.isoformat()),
     ).fetchall()]
 
-    def transaction_matches(transaction: dict, link_type: str, link_id: int,
-                            scheduled_day: date, window_days: int,
-                            early_window_days: int | None = None) -> bool:
-        if transaction.get("linked_obligation_type") != link_type:
-            return False
-        if transaction.get("linked_obligation_id") != link_id:
-            return False
-        transaction_day = _as_date(transaction["transaction_date"])
-        if transaction_day is None:
-            return False
-        delta = (transaction_day - scheduled_day).days
-        if early_window_days is not None:
-            return -early_window_days <= delta <= window_days
-        return abs(delta) <= window_days
-
-    income_by_date: dict[date, list[dict]] = {}
+    income_transactions = [dict(row) for row in db.execute(
+        """SELECT id, transaction_date, linked_obligation_type, linked_obligation_id,
+                  description, amount_cents
+           FROM transactions
+           WHERE transaction_type = 'income' AND transaction_date BETWEEN ? AND ?
+           ORDER BY transaction_date, id""",
+        ((today - timedelta(days=4)).isoformat(), horizon_end.isoformat()),
+    )]
+    matches = _match_paychecks(income_occurrences, income_transactions)
+    matched_paychecks = {(item["income_source_id"], item["date"]) for item in matches.values()}
     for item in income_occurrences:
-        income_by_date.setdefault(item["date"], []).append(item)
-    for payday, items in income_by_date.items():
-        if payday <= today:
-            continue
+        payday = item["date"]
         period = paycheck_period_by_date.get(payday)
-        if period is None:
+        if payday <= today or period is None or (item["income_source_id"], payday) in matched_paychecks:
             continue
-        for item in items:
-            source_name = item["name"].strip().lower()
-            matched = False
-            for tx in future_transactions:
-                if transaction_matches(tx, "income", item["income_source_id"], payday, 2):
-                    matched = True
-                    break
-                description = (tx.get("description") or "").lower()
-                tx_day = _as_date(tx["transaction_date"])
-                if (
-                    tx.get("linked_obligation_type") is None
-                    and abs(int(tx["amount_cents"])) == item["amount_cents"]
-                    and tx_day is not None and abs((tx_day - payday).days) <= 2
-                    and (
-                        source_name in description
-                        or ("paycheck" in description and sum(
-                            1 for candidate in income_occurrences
-                            if candidate["date"] > today
-                            and candidate["amount_cents"] == item["amount_cents"]
-                            and abs((candidate["date"] - tx_day).days) <= 2
-                        ) == 1)
-                    )
-                ):
-                    matched = True
-                    break
-            if not matched:
-                detail = {
-                    **item,
-                    "date": payday.isoformat(),
-                    "period_start_date": period["start_date"],
-                }
-                period["income_items"].append(detail)
+        period["income_items"].append({
+            **item, "date": payday.isoformat(), "period_start_date": period["start_date"],
+        })
 
-    # Future recorded income is the authoritative amount for its date and is
-    # counted once; matching a scheduled paycheck suppresses its estimate above.
+    # Actual income is already in today's ledger balance. A future replacement
+    # keeps the scheduled paycheck's period but contributes its recorded amount.
     for transaction in future_transactions:
         day = _as_date(transaction["transaction_date"])
         matched_payday_period = None
-        if transaction["transaction_type"] == "income" and day:
-            description = (transaction.get("description") or "").lower()
-            match = next((
-                item for item in income_occurrences
-                if item["date"] > today
-                and abs((item["date"] - day).days) <= 2
-                and (
-                    (transaction.get("linked_obligation_type") == "income"
-                     and transaction.get("linked_obligation_id") == item["income_source_id"])
-                    or (transaction.get("linked_obligation_type") is None
-                        and abs(int(transaction["amount_cents"])) == item["amount_cents"]
-                        and (
-                            item["name"].strip().lower() in description
-                            or ("paycheck" in description and sum(
-                                1 for candidate in income_occurrences
-                                if candidate["date"] > today
-                                and candidate["amount_cents"] == item["amount_cents"]
-                                and abs((candidate["date"] - day).days) <= 2
-                            ) == 1)
-                        ))
-                )
-            ), None)
-            if match:
-                matched_payday_period = paycheck_period_by_date.get(match["date"])
-                if matched_payday_period is None:
-                    # The transaction belongs to a paycheck group whose
-                    # period starts outside the included three-month window.
-                    continue
+        if match := matches.get(transaction["id"]):
+            matched_payday_period = paycheck_period_by_date.get(match["date"])
+            if matched_payday_period is None and match["date"] > today:
+                continue
         period = matched_payday_period or (owning_period(day) if day else None)
         if period is None:
             continue
@@ -324,7 +314,17 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
             anchor = date(today.year, today.month, due_day)
         if anchor is None:
             continue
-        for due_date in occurrences_around(anchor, bill["frequency"], today, horizon_end):
+        due_dates = occurrences_around(
+            anchor, bill["frequency"], today - timedelta(days=62), horizon_end + timedelta(days=31)
+        )
+        active_due_dates = [
+            due for due in due_dates
+            if bill_occurrence_overrides.get((bill["id"], due.isoformat()), {}).get("status") != "cancelled"
+        ]
+        paid_by_date = _bill_paid_by_occurrence(bill, active_due_dates, bill_match_transactions)
+        for due_date in due_dates:
+            if not today <= due_date <= horizon_end:
+                continue
             override = bill_occurrence_overrides.get((bill["id"], due_date.isoformat()))
             period = owning_period(due_date)
             if period is None:
@@ -337,24 +337,22 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
                     "is_overridden": True, "cancelled": True,
                 })
                 continue
-            flexible_days = int(bill.get("flexible_window_days") or 0)
-            paid = any(
-                tx["transaction_type"] == "expense"
-                and transaction_matches(tx, "bill", bill["id"], due_date, flexible_days,
-                                     early_window_days=max(7, flexible_days))
-                for tx in bill_match_transactions
+            scheduled_amount = _money(
+                override["amount_cents"] if override and override["amount_cents"] is not None
+                else bill["amount_cents"]
             )
-            if paid:
+            paid_amount = min(scheduled_amount, paid_by_date.get(due_date, 0))
+            remaining_amount = scheduled_amount - paid_amount
+            if paid_amount and not remaining_amount:
                 continue
             item = {
                 "bill_id": bill["id"],
                 "name": bill["name"],
                 "category": bill["category"],
                 "due_date": due_date.isoformat(),
-                "amount_cents": _money(
-                    override["amount_cents"] if override and override["amount_cents"] is not None
-                    else bill["amount_cents"]
-                ),
+                "amount_cents": remaining_amount,
+                "scheduled_amount_cents": scheduled_amount,
+                "paid_amount_cents": paid_amount,
                 "autopay": bool(bill.get("autopay")),
                 "is_overridden": bool(override),
                 "cancelled": False,
@@ -379,28 +377,22 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
         and tx.get("linked_obligation_id") is not None
         and not tx.get("debt_balance_applied", 0)
     ]
-    recently_applied_debt_payments = [dict(row) for row in db.execute(
-        """SELECT id, linked_obligation_id, transaction_date
-           FROM transactions
-           WHERE transaction_type = 'expense' AND linked_obligation_type = 'debt'
-             AND debt_balance_applied = 1 AND transaction_date BETWEEN ? AND ?""",
-        ((today - timedelta(days=31)).isoformat(), today.isoformat()),
-    ).fetchall()]
-    for debt in debt_rows:
-        due_date = _as_date(debt.get("next_due_date"))
-        if due_date is None:
-            continue
-        if any(
-            payment["linked_obligation_id"] == debt["id"]
-            and abs((_as_date(payment["transaction_date"]) - due_date).days) <= 31
-            for payment in recently_applied_debt_payments
-        ):
-            debt["next_due_date"] = _add_months(due_date, 1).isoformat()
+    applied_debt_payments = [
+        {"id": row["id"], "debt_id": row["linked_obligation_id"], "date": row["transaction_date"],
+         "amount_cents": abs(row["amount_cents"]), "already_applied": True}
+        for row in db.execute(
+            """SELECT id, linked_obligation_id, transaction_date, amount_cents
+               FROM transactions
+               WHERE transaction_type = 'expense' AND linked_obligation_type = 'debt'
+                 AND debt_balance_applied = 1 AND transaction_date BETWEEN ? AND ?""",
+            ((today - timedelta(days=31)).isoformat(), today.isoformat()),
+        )
+    ]
     debt_periods = project_debt_schedule(
         debt_rows,
         [{"start_date": p["start_date"], "end_date": p["end_date"]} for p in periods],
         today.isoformat(),
-        actual_payments=actual_debt_payments,
+        actual_payments=applied_debt_payments + actual_debt_payments,
     )
     debt_period_by_start = {p["start_date"]: p for p in debt_periods["periods"]}
 
@@ -419,6 +411,26 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
         ):
             completed_savings_periods.add((goal["id"], current_calendar_period["start_date"]))
 
+    latest_deadline = max((_as_date(goal["target_date"]) or today for goal in goals), default=today)
+    later_starts = []
+    if latest_deadline > period_start_horizon:
+        grouping_days = settings["paycheck_group_window_days"]
+        savings_calendar_end = min(date.max - timedelta(days=32), latest_deadline)
+        savings_calendar_end += timedelta(days=grouping_days)
+        savings_paydays = set(payday_dates)
+        for source in income_rows:
+            anchor = _as_date(source["next_payday"])
+            search_end = min(_as_date(source["end_date"]) or savings_calendar_end, savings_calendar_end)
+            if anchor and search_end > calendar_search_end:
+                savings_paydays.update(occurrences_around(
+                    anchor, source["frequency"], calendar_search_end + timedelta(days=1), search_end,
+                ))
+        later_starts = [
+            group["period_start"].isoformat()
+            for group in group_paychecks(list(savings_paydays), grouping_days)
+            if period_start_horizon < group["period_start"] <= latest_deadline
+        ]
+
     savings = plan_savings_contributions(
         [{
             "id": goal["id"],
@@ -430,6 +442,7 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
         } for goal in goals],
         [p["start_date"] for p in periods],
         completed_periods=completed_savings_periods,
+        later_period_starts=later_starts,
     )
     savings_by_period: dict[str, list[dict]] = {}
     for goal in savings:
@@ -574,60 +587,62 @@ def post_due_scheduled_transactions(db, today: date | None = None) -> dict:
             (payment["id"],),
         )
 
+    posted = {
+        (row["obligation_type"], row["obligation_id"], row["occurrence_date"])
+        for row in db.execute(
+            "SELECT obligation_type, obligation_id, occurrence_date FROM scheduled_ledger_posts WHERE occurrence_date BETWEEN ? AND ?",
+            (catch_up_start.isoformat(), today.isoformat()),
+        )
+    }
     income_rows = [dict(row) for row in db.execute(
         """SELECT id, name, net_amount_cents, frequency, next_payday, end_date
            FROM income_sources WHERE active = 1 ORDER BY id"""
-    ).fetchall()]
+    )]
+    income_candidates = []
     for source in income_rows:
-        anchor = _as_date(source.get("next_payday"))
-        if anchor is None or anchor > today:
+        anchor = _as_date(source["next_payday"])
+        search_end = min(_as_date(source["end_date"]) or date.max, today + timedelta(days=4))
+        window_start = max(anchor, catch_up_start - timedelta(days=4))
+        if window_start > search_end:
             continue
-        end_date = _as_date(source.get("end_date"))
-        window_start = max(anchor, catch_up_start)
-        dates = occurrences_between(anchor, source["frequency"], window_start, today)
         overrides = [dict(row) for row in db.execute(
             """SELECT start_date, end_date, amount_cents
-               FROM income_amount_overrides WHERE income_source_id = ?
-               ORDER BY start_date""", (source["id"],)
-        ).fetchall()]
-        for payday in dates:
-            if end_date and payday > end_date:
-                continue
-            existing_income = db.execute(
-                """SELECT id, description, amount_cents, linked_obligation_type,
-                          linked_obligation_id
-                   FROM transactions
-                   WHERE transaction_type = 'income'
-                     AND transaction_date BETWEEN ? AND ?
-                   ORDER BY id""",
-                ((payday - timedelta(days=2)).isoformat(),
-                 (payday + timedelta(days=2)).isoformat()),
-            ).fetchall()
-            amount = _money(source["net_amount_cents"])
-            for override in overrides:
-                if override["start_date"] <= payday.isoformat() <= override["end_date"]:
-                    amount = _money(override["amount_cents"])
-                    break
-            source_name = source["name"].strip().lower()
-            if any(
-                (row["linked_obligation_type"] == "income"
-                 and row["linked_obligation_id"] == source["id"])
-                or (row["linked_obligation_type"] is None
-                    and abs(int(row["amount_cents"])) == amount
-                    and ("paycheck" in (row["description"] or "").lower()
-                         or source_name in (row["description"] or "").lower()))
-                for row in existing_income
-            ):
-                continue
-            cursor = db.execute(
-                """INSERT INTO transactions
-                   (transaction_date, category, transaction_type, linked_obligation_type,
-                    linked_obligation_id, description, amount_cents, notes)
-                   VALUES (?, 'paychecks', 'income', 'income', ?, ?, ?,
-                           'Automatically posted to the internal ledger; edit or delete to correct.')""",
-                (payday.isoformat(), source["id"], f"Paycheck received — {source['name']}", amount),
+               FROM income_amount_overrides WHERE income_source_id = ? ORDER BY start_date""",
+            (source["id"],),
+        )]
+        for payday in occurrences_between(anchor, source["frequency"], window_start, search_end):
+            amount = next(
+                (row["amount_cents"] for row in overrides if row["start_date"] <= payday.isoformat() <= row["end_date"]),
+                source["net_amount_cents"],
             )
-            created_income.append(cursor.lastrowid)
+            income_candidates.append({
+                "name": source["name"], "income_source_id": source["id"],
+                "amount_cents": _money(amount), "date": payday,
+            })
+    recent_income = [dict(row) for row in db.execute(
+        """SELECT id, transaction_date, description, amount_cents, linked_obligation_type, linked_obligation_id
+           FROM transactions WHERE transaction_type = 'income' AND transaction_date BETWEEN ? AND ?""",
+        ((catch_up_start - timedelta(days=2)).isoformat(), (today + timedelta(days=2)).isoformat()),
+    )]
+    matched_income = {
+        (item["income_source_id"], item["date"])
+        for item in _match_paychecks(income_candidates, recent_income).values()
+    }
+    for item in income_candidates:
+        payday = item["date"]
+        source_id = item["income_source_id"]
+        post_key = ("income", source_id, payday.isoformat())
+        if not catch_up_start <= payday <= today or post_key in posted or (source_id, payday) in matched_income:
+            continue
+        cursor = db.execute(
+            """INSERT INTO transactions
+               (transaction_date, category, transaction_type, linked_obligation_type,
+                linked_obligation_id, description, amount_cents, notes)
+               VALUES (?, 'paychecks', 'income', 'income', ?, ?, ?, ?)""",
+            (payday.isoformat(), source_id, f"Paycheck received — {item['name']}", item["amount_cents"], AUTO_POST_NOTE),
+        )
+        db.execute("INSERT INTO scheduled_ledger_posts VALUES (?, ?, ?)", post_key)
+        created_income.append(cursor.lastrowid)
 
     bill_rows = [dict(row) for row in db.execute(
         """SELECT id, name, amount_cents, due_day_of_month, next_due_date,
@@ -640,6 +655,12 @@ def post_due_scheduled_transactions(db, today: date | None = None) -> dict:
             "SELECT bill_id, due_date, amount_cents, status FROM bill_occurrence_overrides"
         ).fetchall()
     }
+    recent_bill_payments = [dict(row) for row in db.execute(
+        """SELECT transaction_date, linked_obligation_type, linked_obligation_id, amount_cents
+           FROM transactions WHERE transaction_type = 'expense' AND linked_obligation_type = 'bill'
+             AND transaction_date BETWEEN ? AND ?""",
+        ((catch_up_start - timedelta(days=31)).isoformat(), (today + timedelta(days=31)).isoformat()),
+    )]
     for bill in bill_rows:
         anchor = _as_date(bill.get("next_due_date"))
         if anchor is None and bill.get("due_day_of_month"):
@@ -649,8 +670,20 @@ def post_due_scheduled_transactions(db, today: date | None = None) -> dict:
             continue
         window_start = max(anchor, catch_up_start)
         dates = occurrences_between(anchor, bill["frequency"], window_start, today)
+        flex = bill["flexible_window_days"] or 0
+        nearby_due_dates = occurrences_around(
+            anchor, bill["frequency"], max(anchor, catch_up_start - timedelta(days=62)), today + timedelta(days=62)
+        )
+        active_due_dates = [
+            due for due in nearby_due_dates
+            if bill_occurrence_overrides.get((bill["id"], due.isoformat()), {}).get("status") != "cancelled"
+        ]
+        paid_by_date = _bill_paid_by_occurrence(bill, active_due_dates, recent_bill_payments)
         used_transactions: set[int] = set()
         for due_date in dates:
+            post_key = ("bill", bill["id"], due_date.isoformat())
+            if post_key in posted or paid_by_date.get(due_date):
+                continue
             override = bill_occurrence_overrides.get((bill["id"], due_date.isoformat()))
             if override and override["status"] == "cancelled":
                 continue
@@ -660,7 +693,6 @@ def post_due_scheduled_transactions(db, today: date | None = None) -> dict:
             )
             if _money(posted_amount) == 0:
                 continue
-            flex = int(bill.get("flexible_window_days") or 0)
             pending_match = db.execute(
                 """SELECT id FROM bill_payment_match_suggestions
                    WHERE bill_id = ? AND due_date = ? AND status = 'pending' LIMIT 1""",
@@ -681,11 +713,10 @@ def post_due_scheduled_transactions(db, today: date | None = None) -> dict:
             ).fetchall()
             bill_name = bill["name"].strip().lower()
             existing = next((row for row in candidates if row["id"] not in used_transactions and (
-                (row["linked_obligation_type"] == "bill" and row["linked_obligation_id"] == bill["id"])
-                or (row["linked_obligation_type"] is None
-                    and abs(int(row["amount_cents"])) == _money(posted_amount)
-                    and ((row["category"] or "").lower() == (bill.get("category") or "").lower()
-                         or bill_name in (row["description"] or "").lower()))
+                row["linked_obligation_type"] is None
+                and abs(int(row["amount_cents"])) == _money(posted_amount)
+                and ((row["category"] or "").lower() == (bill.get("category") or "").lower()
+                     or bill_name in (row["description"] or "").lower())
             )), None)
             if existing:
                 used_transactions.add(existing["id"])
@@ -697,8 +728,9 @@ def post_due_scheduled_transactions(db, today: date | None = None) -> dict:
                    VALUES (?, ?, 'expense', 'bill', ?, ?, ?, ?)""",
                 (due_date.isoformat(), bill.get("category") or "other", bill["id"],
                  f"Bill paid — {bill['name']}", -_money(posted_amount),
-                 "Automatically posted to the internal ledger; edit or delete to correct."),
+                 AUTO_POST_NOTE),
             )
+            db.execute("INSERT INTO scheduled_ledger_posts VALUES (?, ?, ?)", post_key)
             created_bills.append(cursor.lastrowid)
 
     return {

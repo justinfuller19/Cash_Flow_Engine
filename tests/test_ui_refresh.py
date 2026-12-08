@@ -60,37 +60,21 @@ def test_auth_page_without_head_gets_styles_but_no_navigation():
     assert 'class="cfe-global-nav"' not in markup
 
 
-def test_home_page_gets_action_first_ui_and_pay_period_explanation():
-    html = '<html><head></head><body><nav aria-label="Main navigation">old nav</nav><form id="dashboard-cash-snapshot-form"></form><div id="metrics"></div><div id="pay-period-summary"></div></body></html>'
-    refreshed = enhance_html(html)
-    assert 'id="cfe-ui-interactions"' in refreshed
-    assert "actions.id='cfe-home-actions'" in refreshed
-    assert 'maximum spendable' in refreshed.lower()
-    assert 'the target itself is not reserved' in refreshed.lower()
-    assert '/api/dashboard' not in refreshed
-    assert 'free_to_spend_cents' not in refreshed
+def test_dashboard_exposes_cash_overview_and_forecast_warning():
+    from app.main import home
 
-
-def test_pay_period_dashboard_metric_labels_are_pinned_to_the_script_hooks():
-    # The script currently discovers these metrics by their existing labels.
-    # Keep this regression test so a dashboard label change is noticed during review.
-    from app.ui_refresh import INTERACTION_SCRIPT
-
-    assert "includes('maximum spendable')" in INTERACTION_SCRIPT
-    assert "includes('pay-period warnings')" in INTERACTION_SCRIPT
-    assert "safe to spend" not in INTERACTION_SCRIPT
-    assert "Pay-period warnings need review" in INTERACTION_SCRIPT
-    assert "cfe-at-a-glance" not in INTERACTION_SCRIPT
-
-
-def test_future_forecast_gap_has_a_visible_warning_and_forecast_link():
-    from app.ui_refresh import GLOBAL_STYLES, INTERACTION_SCRIPT
-
-    assert 'cfe-forecast-warning' in GLOBAL_STYLES
-    assert "id='cfe-forecast-warning'" in INTERACTION_SCRIPT
-    assert "Pay-period warnings need review" in INTERACTION_SCRIPT
-    assert "href='/pay-periods'" in INTERACTION_SCRIPT
-    assert "numeric<=0" in INTERACTION_SCRIPT
+    html = enhance_html(home())
+    assert 'id="cfe-ui-interactions"' in html
+    assert "actions.id='cfe-home-actions'" in html
+    assert "Maximum spendable" in html
+    assert "Estimated current cash" in html
+    assert "Spendable while keeping target" in html
+    assert 'id="cfe-forecast-warning"' in html
+    assert 'href="/pay-periods#forecast-warnings"' in html
+    assert "warningBox.hidden=!warnings.length" in html
+    assert "firstBill.shortfall_cents" in html
+    assert "x.paid_amount_cents" in html
+    assert "free_to_spend_cents" not in html
 
 
 def test_global_navigation_avoids_duplicate_brand_and_account_actions():
@@ -125,19 +109,23 @@ def test_shared_styles_include_responsive_brand_logo():
     from app.ui_refresh import GLOBAL_STYLES
 
     assert ".cfe-brand-lockup" in GLOBAL_STYLES
-    assert "max-height:124px" in GLOBAL_STYLES
+    assert "max-width:100%" in GLOBAL_STYLES
+    assert ".cfe-brand-logo{width:248px}" in GLOBAL_STYLES
 
 
-def test_brand_logo_route_serves_svg():
+def test_brand_logo_route_serves_transparent_png_and_redirects_old_url():
     from fastapi.testclient import TestClient
     from app.main import app
 
-    response = TestClient(app).get("/brand/logo.svg")
-
+    client = TestClient(app)
+    response = client.get("/brand/cash-flow-engine-logo.png")
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("image/svg+xml")
-    assert "<svg" in response.text
-    assert "Cash Flow" in response.text
+    assert response.headers["content-type"] == "image/png"
+    assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert response.content[25] == 6  # PNG IHDR color type for RGBA.
+    legacy = client.get("/brand/logo.svg", follow_redirects=False)
+    assert legacy.status_code == 307
+    assert legacy.headers["location"] == "/brand/cash-flow-engine-logo.png"
 
 
 def test_dashboard_uses_the_brand_logo_in_its_header():
@@ -148,7 +136,7 @@ def test_dashboard_uses_the_brand_logo_in_its_header():
 
     assert response.status_code == 200
     assert 'class="cfe-brand-lockup"' in response.text
-    assert 'src="/brand/logo.svg"' in response.text
+    assert 'src="/brand/cash-flow-engine-logo.png"' in response.text
 
 
 def test_non_dashboard_pages_get_shared_brand_header():
@@ -156,7 +144,7 @@ def test_non_dashboard_pages_get_shared_brand_header():
     refreshed = enhance_html(html)
 
     assert 'class="cfe-site-brand"' in refreshed
-    assert 'src="/brand/logo.svg"' in refreshed
+    assert 'src="/brand/cash-flow-engine-logo.png"' in refreshed
 
 def test_shared_theme_stays_light_even_when_device_prefers_dark_mode():
     from app.ui_refresh import GLOBAL_STYLES

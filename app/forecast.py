@@ -191,12 +191,8 @@ def occurrences_around(anchor: date, frequency: str, start: date, end: date) -> 
         return [anchor] if start <= anchor <= end else []
     if frequency in {"weekly", "biweekly"}:
         interval = 7 if frequency == "weekly" else 14
-        if anchor > start:
-            steps = (anchor - start).days // interval + 1
-            cursor = anchor - timedelta(days=steps * interval)
-        else:
-            cursor = anchor
-        return occurrences_between(cursor, frequency, start, end)
+        first_offset = (anchor - start).days % interval
+        return [start + timedelta(days=offset) for offset in range(first_offset, (end - start).days + 1, interval)]
     if frequency in {"quarterly", "every_three_months", "every_two_months",
                      "every_four_months", "every_six_months", "yearly"}:
         interval = {

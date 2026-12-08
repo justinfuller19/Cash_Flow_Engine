@@ -8,6 +8,7 @@ from threading import Lock
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from . import database
+from .brand import BRAND_LOGO_IMG, BRAND_LOGO_URL
 
 SESSION_COOKIE = "cashflow_session"
 SESSION_SECONDS = 604800
@@ -167,21 +168,22 @@ def revoke_session(token: str | None):
         with auth_connect() as db:
             db.execute("DELETE FROM household_sessions WHERE token_hash=?", (_token_hash(token),))
 
-def _page(title: str, body: str) -> HTMLResponse:
+def _page(title: str, body: str, *, show_brand: bool = False) -> HTMLResponse:
+    brand = f'<div class="cfe-auth-brand">{BRAND_LOGO_IMG}</div>' if show_brand else ""
     return HTMLResponse(f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · CashFlow Engine</title><style>
 body{{font:16px system-ui;background:#f3f6fa;color:#18212f;margin:0;padding:24px;min-height:90vh;display:grid;place-items:center}}
 main{{background:white;padding:28px;border-radius:16px;box-shadow:0 8px 30px #172b4d12;width:min(100%,420px);box-sizing:border-box}}
 h1{{color:#155e75;margin-top:0}}label{{display:block;margin:14px 0 5px}}input{{width:100%;padding:11px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}}
 button{{margin-top:20px;width:100%;padding:12px;border:0;border-radius:8px;background:#0e7490;color:white;font:inherit;font-weight:700}}
-.muted{{color:#5b6678}}.error{{background:#fee2e2;padding:10px;border-radius:8px;color:#991b1b}}a{{color:#0e7490}}</style><body><main><h1>CashFlow Engine</h1>{body}</main></body></html>''')
+.muted{{color:#5b6678}}.error{{background:#fee2e2;padding:10px;border-radius:8px;color:#991b1b}}a{{color:#0e7490}}</style><body><main>{brand}<h1>{title}</h1>{body}</main></body></html>''')
 
 def login_page(error: str = ""):
     msg = f'<p class="error">{error}</p>' if error else ""
     return _page("Household login", f'''{msg}<p class="muted">Sign in to your shared household budget.</p>
 <form method="post" action="/login"><label>Username or email</label><input name="username" autocomplete="username" required maxlength="254">
 <label>Password</label><input name="password" type="password" autocomplete="current-password" required><button>Sign in</button></form>
-<p class="muted">New household? <a href="/register">Create an account</a></p>''')
+<p class="muted">New household? <a href="/register">Create an account</a></p>''', show_brand=True)
 
 def register_page(error: str = ""):
     msg = f'<p class="error">{error}</p>' if error else ""
@@ -189,11 +191,13 @@ def register_page(error: str = ""):
 <form method="post" action="/register"><label>Household name</label><input name="household_name" required maxlength="120">
 <label>Username or email</label><input name="username" required minlength="3" maxlength="254" autocomplete="username">
 <label>Password (at least 12 characters)</label><input name="password" type="password" required minlength="12" autocomplete="new-password">
-<button>Create household account</button></form><p class="muted"><a href="/login">Already registered? Sign in</a></p>''')
+<button>Create household account</button></form><p class="muted"><a href="/login">Already registered? Sign in</a></p>''', show_brand=True)
 
 async def household_auth_guard(request: Request, call_next):
-    initialize_auth_database()
     path = request.url.path
+    if path == BRAND_LOGO_URL:
+        return await call_next(request)
+    initialize_auth_database()
     if path == "/health" or path in {"/login", "/register", "/logout"}:
         return await call_next(request)
     count = household_count()
