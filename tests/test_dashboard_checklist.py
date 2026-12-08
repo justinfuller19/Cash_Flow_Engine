@@ -47,7 +47,7 @@ def seed_planned_household(tmp_path, monkeypatch):
         "/api/savings-goals",
         json={
             "name": "Emergency fund", "target_amount_cents": 100000,
-            "current_balance_cents": 0, "weekly_target_cents": 10000,
+            "current_balance_cents": 0, "contribution_per_period_cents": 10000,
             "priority": 1,
         },
     )
@@ -95,16 +95,26 @@ def test_checklist_savings_actual_updates_goal_and_carryover_history(tmp_path, m
     )
     assert response.status_code == 200, response.text
     with database.connect() as db:
-        goal = db.execute("SELECT current_balance_cents FROM savings_goals WHERE name = 'Emergency fund'").fetchone()
-        transactions = db.execute(
-            "SELECT COUNT(*) FROM transactions WHERE category = 'savings contribution'"
-        ).fetchone()[0]
-        allocations = db.execute(
-            "SELECT COUNT(*) FROM surplus_allocations WHERE allocation_type = 'savings' AND status = 'recorded'"
-        ).fetchone()[0]
-    assert goal["current_balance_cents"] == 4000
-    assert transactions == 1
-    assert allocations == 1
+        goal = db.execute(
+            "SELECT current_balance_cents, last_contribution_date FROM savings_goals WHERE name = 'Emergency fund'"
+        ).fetchone()
+        transaction = db.execute("SELECT id, amount_cents FROM transactions WHERE category = 'savings'").fetchone()
+        assert goal["current_balance_cents"] == 4000
+        assert goal["last_contribution_date"] == today.isoformat()
+        assert transaction["amount_cents"] == -4000
+        assert db.execute("SELECT COUNT(*) FROM surplus_allocations").fetchone()[0] == 0
+
+    forecast = client.get("/api/cash-flow/pay-periods", params={"as_of_date": today.isoformat()}).json()
+    assert forecast["current_cash_cents"] == -4000
+    assert forecast["periods"][0]["savings_cents"] == 0
+    assert client.delete(f"/api/transactions/{transaction['id']}").status_code == 200
+    with database.connect() as db:
+        goal = db.execute(
+            "SELECT current_balance_cents, last_contribution_date FROM savings_goals WHERE name = 'Emergency fund'"
+        ).fetchone()
+        assert goal["current_balance_cents"] == 0
+        assert goal["last_contribution_date"] is None
+        assert db.execute("SELECT actual_amount_cents FROM plan_items WHERE id = ?", (savings_item["id"],)).fetchone()[0] is None
 
 
 def test_checklist_validation_and_page(tmp_path, monkeypatch):
@@ -212,7 +222,7 @@ def test_checklist_skips_zero_balance_active_debt(tmp_path, monkeypatch):
     checklist = client.get("/api/checklist")
     assert checklist.status_code == 200, checklist.text
     assert not any(
-        item["category"] == "debt" and item["name"] == "Pay minimum: Card"
+        item["category"] == "debt" and item["name"] == "Pay debt: Card"
         for item in checklist.json()
     )
 
@@ -229,7 +239,8 @@ def test_dashboard_savings_progress_uses_per_period_contributions_and_handles_on
 
     data = client.get("/api/dashboard").json()
     goals = {goal["name"]: goal for goal in data["savings_goals"]}
-    assert goals["Emergency fund"]["weekly_target_cents"] == 10000
+    assert goals["Emergency fund"]["weekly_target_cents"] == 0
+    assert goals["Emergency fund"]["contribution_per_period_cents"] == 10000
     assert goals["Savings account"]["target_amount_cents"] == 0
     assert goals["Savings account"]["weekly_target_cents"] == 0
     assert goals["Savings account"]["contribution_per_period_cents"] == 3000
@@ -240,3 +251,43 @@ def test_dashboard_savings_progress_uses_per_period_contributions_and_handles_on
     assert "per pay period" in page.text
     assert 'const ongoing=x.target_amount_cents===0' in page.text
     assert "x.weekly_target_cents||0" not in page.text
+
+
+def test_checklist_and_reminders_follow_skipped_bill_occurrences(tmp_path, monkeypatch):
+    from scripts.send_email_reports import build_daily_digest
+
+    client, _, today = seed_planned_household(tmp_path, monkeypatch)
+    bill = next(bill for bill in client.get("/api/bills").json() if bill["name"] == "Electric")
+    due_date = bill["next_due_date"]
+    assert any(item["name"] == "Pay bill: Electric" for item in client.get("/api/checklist").json())
+    assert client.put(f"/api/bills/{bill['id']}/occurrences/{due_date}", json={"cancelled": True}).status_code == 200
+
+    assert all(item["name"] != "Pay bill: Electric" for item in client.get("/api/checklist").json())
+    body, keys = build_daily_digest(today)
+    assert "Electric" not in body
+    assert all(not key.startswith(f"due:bill:{bill['id']}:") for key, _ in keys)
+
+
+def test_upgrade_corrects_legacy_checklist_savings_without_changing_goal_balance(tmp_path, monkeypatch):
+    client, _, today = seed_planned_household(tmp_path, monkeypatch)
+    item = next(item for item in client.get("/api/checklist").json() if item["category"] == "savings")
+    with database.connect() as db:
+        transaction_id = db.execute(
+            """INSERT INTO transactions (transaction_date, category, transaction_type, description, amount_cents, notes)
+               VALUES (?, 'savings contribution', 'expense', 'Contribution to Emergency fund', 5000, ?)""",
+            (today.isoformat(), f"Recorded from automatic weekly checklist item #{item['id']}"),
+        ).lastrowid
+        db.execute("UPDATE plan_items SET actual_transaction_id = ?, actual_amount_cents = 5000 WHERE id = ?",
+                   (transaction_id, item["id"]))
+        db.execute("UPDATE savings_goals SET current_balance_cents = 5000 WHERE name = 'Emergency fund'")
+        db.execute("PRAGMA user_version = 28")
+
+    for _ in range(2):
+        database.initialize_database()
+    with database.connect() as db:
+        entry = db.execute("SELECT amount_cents, notes FROM transactions WHERE id = ?", (transaction_id,)).fetchone()
+        goal = db.execute("SELECT id, current_balance_cents, last_contribution_date FROM savings_goals").fetchone()
+        assert entry["amount_cents"] == -5000
+        assert entry["notes"] == f"cashflow_savings_goal_id={goal['id']};"
+        assert goal["current_balance_cents"] == 5000
+        assert goal["last_contribution_date"] == today.isoformat()
