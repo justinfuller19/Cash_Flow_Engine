@@ -171,6 +171,7 @@ nav a{display:inline-flex;align-items:center;min-height:36px;background:transpar
 nav a:hover,nav a:focus-visible{background:#286777;outline:2px solid #a5f3fc;outline-offset:1px}
 nav a[aria-current="page"]{background:#cffafe;color:#164e63}
 @media(max-width:760px){.app-header{padding:18px 14px;margin:-24px -14px 24px}nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.nav-group{padding:10px}.nav-links{gap:4px}nav a{padding:8px;font-size:.84rem}}
+@media(max-width:600px){.app-header{margin-inline:-12px}}
 @media(max-width:420px){nav{grid-template-columns:1fr}.brand-row{align-items:flex-start}.account-links{width:100%}}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
 .card{background:white;padding:20px;border-radius:15px;box-shadow:0 8px 28px #172b4d0d;min-width:0}
