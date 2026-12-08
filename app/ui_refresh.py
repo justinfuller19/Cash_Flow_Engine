@@ -1,8 +1,13 @@
 """Shared presentation layer for the CashFlow Engine UI."""
 import re
 
-GLOBAL_STYLES = """<style id="cfe-ui-refresh">\n.cfe-site-brand{display:flex;align-items:center;justify-content:flex-start;margin:0 0 12px;padding:4px 2px}.cfe-site-brand img{display:block;width:154px;height:auto;max-height:112px;object-fit:contain}@media(max-width:600px){.cfe-site-brand{margin-bottom:8px}.cfe-site-brand img{width:132px;max-height:96px}}
-.cfe-brand-lockup{display:flex;align-items:center;gap:18px;min-width:0}.cfe-brand-lockup img{display:block;width:170px;height:auto;max-height:124px;object-fit:contain}.cfe-brand-lockup .brand-subtitle{margin:0;color:#5b747a;font-size:.94rem}@media(max-width:600px){.cfe-brand-lockup{gap:12px}.cfe-brand-lockup img{width:132px;max-height:98px}.cfe-brand-lockup .brand-subtitle{font-size:.82rem}}
+from .brand import BRAND_LOGO_IMG
+
+GLOBAL_STYLES = """<style id="cfe-ui-refresh">\n.cfe-site-brand{display:flex;align-items:center;margin:0 0 12px;padding:4px 2px}
+.cfe-brand-lockup{max-width:100%;min-width:0}
+.cfe-brand-logo{display:block;width:288px;max-width:100%;height:auto;aspect-ratio:72/11;object-fit:cover}
+.cfe-auth-brand{margin-bottom:16px}
+@media(max-width:600px){.cfe-site-brand{margin-bottom:8px}.cfe-brand-logo{width:248px}}
 :root{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#173642;background:#f9fcfc;color-scheme:light;--ink:#173642;--muted:#627780;--line:#e1ebec;--card:#fff}
 *,*::before,*::after{box-sizing:border-box}html{min-width:320px;scroll-behavior:smooth}body{margin:0!important;color:var(--ink);background:radial-gradient(ellipse at top,#edf8f5,#f9fcfc 560px);line-height:1.55}main{width:min(1180px,100%);margin-inline:auto}
 h1,h2,h3,h4{color:#153b47;line-height:1.25;letter-spacing:-.025em}h1{font-size:clamp(1.65rem,3vw,2.25rem)}h2{font-size:clamp(1.08rem,2vw,1.28rem)}a{color:#086d75;text-underline-offset:.18em}a:hover{color:#064e55}
@@ -67,7 +72,7 @@ def enhance_html(html: str, *, include_navigation: bool = True) -> str:
     if not is_home and include_navigation and 'aria-label="Main navigation"' not in html:
         match = re.search(r"<body(?:\s[^>]*)?>", html, re.I)
         if match:
-            brand_header = '<header class="cfe-site-brand"><img src="/brand/logo.svg" alt="Cash Flow Engine" width="154" height="112"></header>'
+            brand_header = f'<header class="cfe-site-brand">{BRAND_LOGO_IMG}</header>'
             html = html[:match.end()] + "\n" + brand_header + "\n" + GLOBAL_NAV + "\n" + html[match.end():]
     body_close = re.search(r"</body\s*>", html, re.I)
     if body_close and 'id="cfe-ui-interactions"' not in html:

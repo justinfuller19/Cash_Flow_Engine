@@ -146,3 +146,13 @@ def test_account_settings_require_current_password(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert "Current password is incorrect" in response.text
     assert auth.household_account(1)["notification_email"] is None
+
+
+def test_sign_in_and_registration_show_the_logo_without_a_session():
+    client = TestClient(app)
+    for path in ("/login", "/register"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert 'src="/brand/cash-flow-engine-logo.png"' in response.text
+    assert client.get("/brand/cash-flow-engine-logo.png").status_code == 200
+    assert client.get("/api/people").status_code == 401

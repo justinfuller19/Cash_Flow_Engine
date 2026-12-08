@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
 from . import database
 from .household_schemas import (
@@ -24,7 +24,7 @@ from .household import router as household_router
 from .security import remote_access_guard
 from .auth import (household_auth_guard, initialize_auth_database, login_page, register_page, login_route, register_route, logout_route, account_page, account_update_route)
 from .ui_refresh import enhance_html
-from .brand import BRAND_LOGO_SVG
+from .brand import BRAND_LOGO_IMG, BRAND_LOGO_PATH, BRAND_LOGO_URL
 
 
 @asynccontextmanager
@@ -133,14 +133,18 @@ async def account_post(request: Request):
     return await account_update_route(request)
 
 
-@app.get("/brand/logo.svg")
+@app.get(BRAND_LOGO_URL, include_in_schema=False)
 def brand_logo():
-    """Serve the Cash Flow Engine logo as a scalable SVG."""
-    return Response(
-        content=BRAND_LOGO_SVG,
-        media_type="image/svg+xml",
+    return FileResponse(
+        BRAND_LOGO_PATH,
+        media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
+
+
+@app.get("/brand/logo.svg", include_in_schema=False)
+def legacy_brand_logo():
+    return RedirectResponse(BRAND_LOGO_URL)
 
 
 @app.get("/health")
@@ -160,7 +164,6 @@ p{line-height:1.5}.muted{color:#5b6678}a{color:#0e7490;font-weight:650;text-deco
 .app-header{background:linear-gradient(135deg,#e8f6f3,#f7fbfa);color:#173642;padding:22px max(18px,calc((100% - 1100px)/2));margin:-24px -14px 28px;box-shadow:0 8px 24px #173d440d;border-bottom:1px solid #dcebe8}
 .brand-row{max-width:1100px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
 .brand{margin:0;color:#173f48;font-size:1.55rem;letter-spacing:-.035em}
-.brand-subtitle{margin:5px 0 0;color:#5b747a;font-size:.94rem}
 .account-links{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .account-links a{color:#205d63;padding:8px 11px;border:1px solid #b5d4d1;border-radius:8px;font-size:.9rem}
 nav{max-width:1100px;margin:22px auto 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
@@ -188,7 +191,7 @@ nav a[aria-current="page"]{background:#cffafe;color:#164e63}
 </style></head><body><main>
 <header class="app-header">
 <div class="brand-row">
-<div class="cfe-brand-lockup"><img src="/brand/logo.svg" alt="Cash Flow Engine" width="170" height="124"><p class="brand-subtitle">A clearer view of your household money.</p></div>
+<div class="cfe-brand-lockup">""" + BRAND_LOGO_IMG + """</div>
 <div class="account-links"><a href="/account">Account settings</a><a href="/logout">Log out</a></div>
 </div>
 <nav aria-label="Main navigation">

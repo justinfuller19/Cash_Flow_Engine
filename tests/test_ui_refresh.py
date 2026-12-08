@@ -109,19 +109,23 @@ def test_shared_styles_include_responsive_brand_logo():
     from app.ui_refresh import GLOBAL_STYLES
 
     assert ".cfe-brand-lockup" in GLOBAL_STYLES
-    assert "max-height:124px" in GLOBAL_STYLES
+    assert "max-width:100%" in GLOBAL_STYLES
+    assert ".cfe-brand-logo{width:248px}" in GLOBAL_STYLES
 
 
-def test_brand_logo_route_serves_svg():
+def test_brand_logo_route_serves_transparent_png_and_redirects_old_url():
     from fastapi.testclient import TestClient
     from app.main import app
 
-    response = TestClient(app).get("/brand/logo.svg")
-
+    client = TestClient(app)
+    response = client.get("/brand/cash-flow-engine-logo.png")
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("image/svg+xml")
-    assert "<svg" in response.text
-    assert "Cash Flow" in response.text
+    assert response.headers["content-type"] == "image/png"
+    assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert response.content[25] == 6  # PNG IHDR color type for RGBA.
+    legacy = client.get("/brand/logo.svg", follow_redirects=False)
+    assert legacy.status_code == 307
+    assert legacy.headers["location"] == "/brand/cash-flow-engine-logo.png"
 
 
 def test_dashboard_uses_the_brand_logo_in_its_header():
@@ -132,7 +136,7 @@ def test_dashboard_uses_the_brand_logo_in_its_header():
 
     assert response.status_code == 200
     assert 'class="cfe-brand-lockup"' in response.text
-    assert 'src="/brand/logo.svg"' in response.text
+    assert 'src="/brand/cash-flow-engine-logo.png"' in response.text
 
 
 def test_non_dashboard_pages_get_shared_brand_header():
@@ -140,7 +144,7 @@ def test_non_dashboard_pages_get_shared_brand_header():
     refreshed = enhance_html(html)
 
     assert 'class="cfe-site-brand"' in refreshed
-    assert 'src="/brand/logo.svg"' in refreshed
+    assert 'src="/brand/cash-flow-engine-logo.png"' in refreshed
 
 def test_shared_theme_stays_light_even_when_device_prefers_dark_mode():
     from app.ui_refresh import GLOBAL_STYLES
