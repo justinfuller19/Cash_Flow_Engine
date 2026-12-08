@@ -12,6 +12,7 @@ class ChecklistItemUpdate(BaseModel):
     status: ChecklistStatus | None = None
     actual_amount_cents: int | None = Field(default=None, ge=0)
     actual_date: date | None = None
+    confirm_reserved_bill_impact: bool = False
 
     @model_validator(mode="before")
     @classmethod

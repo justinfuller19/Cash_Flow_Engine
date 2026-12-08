@@ -147,7 +147,9 @@ def test_future_recorded_bill_payment_replaces_scheduled_bill_without_double_cou
     assert response.status_code == 200, response.text
     report = response.json()
     period = next(p for p in report["periods"] if p["start_date"] <= "2026-12-09" <= p["end_date"])
-    assert not any(item["bill_id"] == bill_id and item["due_date"] == "2026-12-10" for item in period["bills"])
+    covered = next(item for item in period["bills"] if item["bill_id"] == bill_id and item["due_date"] == "2026-12-10")
+    assert covered["paid_amount_cents"] == 12000
+    assert covered["amount_cents"] == 0
     assert period["other_expenses_cents"] >= 12000
 
 
@@ -248,10 +250,12 @@ def test_early_linked_bill_payment_releases_reservation_without_double_subtracti
     assert response.status_code == 200, response.text
     report = response.json()
     assert report["current_cash_cents"] == 88000
-    assert not any(
-        item["bill_id"] == bill_id and item["due_date"] == "2026-11-15"
-        for period in report["periods"] for item in period["bills"]
+    covered = next(
+        item for period in report["periods"] for item in period["bills"]
+        if item["bill_id"] == bill_id and item["due_date"] == "2026-11-15"
     )
+    assert covered["paid_amount_cents"] == 12000
+    assert covered["amount_cents"] == 0
 
 def test_unlinked_recorded_paycheck_replaces_estimate_and_keeps_group_period_assignment():
     client = _client()
@@ -641,3 +645,31 @@ def test_long_term_savings_deadline_counts_pay_periods_beyond_display_horizon():
     assert [period["savings_cents"] for period in report["periods"]] == [10000] * 4
     assert report["savings_goals"][0]["remaining_target_cents"] == 80000
     assert report["savings_goals"][0]["deadline_shortfall_cents"] == 0
+
+
+def test_expense_edit_requires_confirmation_and_leaves_original_when_declined():
+    client = _client()
+    today = date.today()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    with database.connect() as db:
+        db.execute("INSERT INTO cash_balance_snapshots (effective_week_start, balance_cents) VALUES (?, 50000)",
+                   (today.isoformat(),))
+        db.execute(
+            """INSERT INTO bills (name, amount_cents, next_due_date, category, frequency)
+               VALUES ('Electric', 30000, ?, 'utilities', 'irregular')""", (tomorrow,),
+        )
+    actual = client.post("/api/transactions", json={
+        "description": "Groceries", "category": "groceries", "transaction_type": "expense",
+        "transaction_date": today.isoformat(), "amount_cents": -100,
+    })
+    assert actual.status_code == 201, actual.text
+    url = f"/api/transactions/{actual.json()['id']}"
+    blocked = client.patch(url, json={"amount_cents": -40000})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"]["underfunded_bills"] == [
+        {"name": "Electric", "due_date": tomorrow, "unfunded_cents": 20000},
+    ]
+    assert client.get("/api/transactions").json()[0]["amount_cents"] == -100
+    confirmed = client.patch(url, json={"amount_cents": -40000, "confirm_reserved_bill_impact": True})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["amount_cents"] == -40000

@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from email.message import EmailMessage
 
 from app import auth, database
-from app.cash_flow import weekly_cash_flow
+from app.pay_period_service import build_pay_period_forecast
 
 
 @dataclass(frozen=True)
@@ -106,17 +106,23 @@ def _record_notifications(items: list[tuple[str, str]], today: date) -> None:
 def build_daily_digest(today: date, reminder_days: int = 3) -> tuple[str, list[tuple[str, str]]]:
     if not 1 <= reminder_days <= 6:
         raise ValueError("CASHFLOW_REMINDER_DAYS must be between 1 and 6.")
-    end = today + timedelta(days=6)
-    report = weekly_cash_flow(start_date=today, end_date=end)
+    with database.connect() as db:
+        report = build_pay_period_forecast(db, today)
     due_items = []
     log_items: list[tuple[str, str]] = []
-    cutoff = today + timedelta(days=reminder_days)
-    for kind, items in (("bill", report["bills"]), ("debt", report["minimum_debt_payments"])):
-        for item in items:
-            due = date.fromisoformat(item["due_date"])
-            if item["status"] != "due" or not today <= due <= cutoff:
-                continue
-            key = f"due:{kind}:{item['id']}:{item['due_date']}"
+    cutoff = (today + timedelta(days=reminder_days)).isoformat()
+    obligations = []
+    for period in report["periods"]:
+        obligations.extend(("bill", bill["bill_id"], bill) for bill in period["bills"] if bill["amount_cents"] > 0)
+        obligations.extend(
+            ("debt", event["debt_id"], {
+                "due_date": event["date"], "name": event["debt_name"], "amount_cents": event["amount_cents"],
+            })
+            for event in period["debt_events"] if event["type"] == "payment" and not event["actual"]
+        )
+    for kind, item_id, item in sorted(obligations, key=lambda row: row[2]["due_date"]):
+        if item["due_date"] <= cutoff:
+            key = f"due:{kind}:{item_id}:{item['due_date']}"
             payload = f"{kind}|{item['name']}|{item['amount_cents']}|{item['due_date']}"
             digest = _hash(payload)
             if _should_send_changed_item(key, digest, today):
@@ -124,13 +130,12 @@ def build_daily_digest(today: date, reminder_days: int = 3) -> tuple[str, list[t
                 log_items.append((key, digest))
 
     alert_key = "shortfall:household"
-    has_shortfall = report["projected_shortfall_cents"] > 0
+    lowest_cash = min(period["projected_ending_cash_cents"] for period in report["periods"])
+    projected_shortfall = max(0, -lowest_cash)
+    bill_shortfalls = report["bill_shortfalls"]
     alert = None
-    if has_shortfall:
-        alert_payload = (
-            f"{report['projected_shortfall_cents']}|{report['lowest_projected_cash_cents']}|"
-            f"{report['projected_cash_before_buffer_cents']}"
-        )
+    if projected_shortfall or bill_shortfalls:
+        alert_payload = f"{projected_shortfall}|{bill_shortfalls}"
         alert_hash = _hash(alert_payload)
         if _should_send_changed_item(alert_key, alert_hash, today, repeat_after_days=7):
             alert = alert_hash
@@ -146,17 +151,16 @@ def build_daily_digest(today: date, reminder_days: int = 3) -> tuple[str, list[t
     if due_items:
         lines.append("Upcoming bills and debt payments:")
         for kind, item in due_items:
-            label = "Bill" if kind == "bill" else "Minimum debt payment"
+            label = "Bill" if kind == "bill" else "Planned debt payment"
             lines.append(f"- {label}: {item['name']} — {_money(item['amount_cents'])}, due {item['due_date']}")
         lines.append("")
     if alert is not None:
-        lines.extend([
-            "CASH-FLOW WARNING",
-            f"Projected shortfall: {_money(report['projected_shortfall_cents'])}",
-            f"Lowest projected daily cash: {_money(report['lowest_projected_cash_cents'])}",
-            f"Projected cash after obligations: {_money(report['projected_cash_before_buffer_cents'])}",
-            "",
-        ])
+        lines.append("CASH-FLOW WARNING")
+        if projected_shortfall:
+            lines.append(f"Projected cash shortfall: {_money(projected_shortfall)}")
+        for bill in bill_shortfalls:
+            lines.append(f"- {bill['name']}, due {bill['due_date']}: {_money(bill['shortfall_cents'])} short")
+        lines.append("")
     lines.append("Review the three-month pay-period forecast in CashFlow Engine before making financial decisions.")
     return "\n".join(lines), log_items
 

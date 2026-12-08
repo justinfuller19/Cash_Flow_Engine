@@ -1,4 +1,4 @@
-"""Legacy weekly calculation retained for internal checklist/reminder compatibility."""
+"""Pay-period reporting and the legacy weekly calculation API."""
 from calendar import monthrange
 from datetime import date, timedelta
 
@@ -252,8 +252,8 @@ button.secondary{background:#e2e8f0;color:#17212b}
    const bills=list(p.bills,x=>{
     const label=x.cancelled?" · Skipped":(x.is_overridden?" · One-time amount":"");
     const reset=x.is_overridden?"<button type='button' class='reset bill-override-reset' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"'>Restore</button>":"";
-    const controls=x.cancelled?reset:"<button type='button' class='bill-override-edit' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"' data-amount='"+(x.scheduled_amount_cents??x.amount_cents)+"'>Edit this date</button><button type='button' class='cancel bill-override-cancel' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"'>Skip this date</button>"+reset;
-    const payment=x.paid_amount_cents?" · "+dollars(x.paid_amount_cents)+" recorded, "+dollars(x.amount_cents)+" left":" · "+dollars(x.amount_cents);
+    const controls=x.cancelled?reset:!x.amount_cents&&x.paid_amount_cents?"":"<button type='button' class='bill-override-edit' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"' data-amount='"+(x.scheduled_amount_cents??x.amount_cents)+"'>Edit this date</button><button type='button' class='cancel bill-override-cancel' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"'>Skip this date</button>"+reset;
+    const payment=x.cancelled?"":x.paid_amount_cents?x.amount_cents?" · "+dollars(x.paid_amount_cents)+" recorded, "+dollars(x.amount_cents)+" left":" · Covered by recorded payment · "+dollars(x.paid_amount_cents):" · "+dollars(x.amount_cents);
     return "<li class='bill-line'><div><strong>"+escapeHtml(x.name)+"</strong><span class='muted'>"+dateLabel(x.due_date)+payment+escapeHtml(label)+(x.autopay?" · Autopay":"")+"</span></div><div class='occurrence-actions'>"+controls+"</div></li>";
    });
    const savings=list(p.savings,x=>"<li>"+escapeHtml(x.name)+" · "+dollars(x.amount_cents)+"</li>");
@@ -863,12 +863,13 @@ def _weekly_cash_flow_for_window(
                    JOIN transactions t ON t.id = a.transaction_id
                    WHERE a.allocation_type = 'savings' AND a.status = 'recorded'
                      AND a.savings_goal_id IS NOT NULL
+                     AND COALESCE(t.notes, '') NOT LIKE 'cashflow_savings_goal_id=%;%'
                    ORDER BY t.transaction_date, a.id"""
             ).fetchall()
         ]
         # New savings contributions are recorded directly in the transaction
-        # ledger. Read their explicit goal marker so the retained legacy weekly
-        # checklist/reminder calculation sees the same actual contribution.
+        # ledger. Read their explicit goal marker so the legacy weekly API
+        # can report the same actual contribution.
         direct_contributions = db.execute(
             """SELECT transaction_date, notes, ABS(amount_cents) AS amount_cents
                FROM transactions
