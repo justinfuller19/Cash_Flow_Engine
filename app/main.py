@@ -177,6 +177,9 @@ nav a[aria-current="page"]{background:#cffafe;color:#164e63}
 .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}
 .metric{background:white;padding:14px;border-radius:12px}.metric span{display:block;color:#5b6678;font-size:.9rem}
 .metric strong{display:block;font-size:1.25rem;color:#155e75;margin-top:4px}
+.metric small{display:block;margin-top:7px;color:#415863}.dashboard-cash{margin:18px 0}.dashboard-cash summary{cursor:pointer;font-weight:750;color:#155e75}.dashboard-cash[open] summary{margin-bottom:10px}
+#metrics{grid-template-columns:2fr 1fr 1fr}#metrics .cfe-safe-hero{grid-column:auto;grid-row:auto}
+@media(max-width:700px){#metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#metrics .cfe-safe-hero{grid-column:1/-1}}
 .list{list-style:none;padding:0;margin:0}.list li{padding:10px 0;border-top:1px solid #e5eaf0;overflow-wrap:anywhere}
 .list li:first-child{border-top:0}.item-title{font-weight:700}.detail{font-size:.9rem;color:#5b6678;margin-top:3px}
 .status{padding:12px;border-radius:9px;background:#e0f2fe;color:#075985}.error{background:#fee2e2;color:#991b1b}.status[hidden]{display:none}
@@ -194,12 +197,15 @@ nav a[aria-current="page"]{background:#cffafe;color:#164e63}
 <section class="nav-group"><span class="nav-label">Manage</span><div class="nav-links"><a href="/settings-data">Settings & data</a><a href="/docs">API docs</a></div></section>
 </nav>
 </header>
-<p class="muted">Your household cash-flow overview. Forecasts help you plan; they do not send payments or move money.</p>
+<h1>Cash overview</h1>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
-<div id="metrics" class="metrics"></div>
-<div class="card" style="margin:18px 0">
-<h2>Confirm cash on hand</h2>
-<p class="muted">Set the actual household cash balance as of the first day of a financial week. Transactions dated after that snapshot are included separately in the forecast. This is a planning balance; it does not connect to your bank.</p>
+<div id="metrics" class="metrics" aria-label="Cash overview"></div>
+<section id="cfe-forecast-warning" class="cfe-forecast-warning" aria-live="polite" hidden>
+<div><strong>Forecast needs attention</strong><span id="forecast-warning-message"></span></div><a href="/pay-periods#forecast-warnings">Review forecast</a>
+</section>
+<details class="card dashboard-cash" id="dashboard-cash-confirmation">
+<summary>Confirm cash on hand</summary>
+<p class="muted">Enter the balance at the start of the selected financial week, before posting transactions dated that day.</p>
 <form id="dashboard-cash-snapshot-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end">
 <div><label for="dashboard-cash-amount">Cash on hand ($)</label><input id="dashboard-cash-amount" name="amount" type="number" min="0" step="0.01" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
 <div><label for="dashboard-cash-week">Effective week starts</label><input id="dashboard-cash-week" name="effective_week" type="date" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
@@ -208,15 +214,14 @@ nav a[aria-current="page"]{background:#cffafe;color:#164e63}
 <p id="dashboard-cash-snapshot-estimate" class="muted" role="status">Checking whether an estimate is available…</p>
 <button id="dashboard-cash-use-estimate" type="button" hidden>Use estimated balance (not saved)</button>
 <p id="dashboard-cash-snapshot-status" class="muted" role="status">Loading cash confirmation…</p>
-</div>
+</details>
 <div class="grid">
-<section class="card"><h2>Three-month pay-period forecast</h2><div id="pay-period-summary" class="muted">Loading forecast…</div><p><a href="/pay-periods">Review all upcoming pay periods and print the forecast →</a></p></section>
+<section class="card"><h2>Next pay period</h2><div id="pay-period-summary">Loading forecast…</div><p><a href="/pay-periods">View all pay periods</a></p></section>
 <section class="card"><h2>Next paydays</h2><ul id="paydays" class="list"><li class="muted">Loading…</li></ul></section>
-<section class="card"><h2>Upcoming bills · 30 days</h2><ul id="bills" class="list"><li class="muted">Loading…</li></ul></section>
+<section class="card"><h2>Bills left in the next 30 days</h2><ul id="bills" class="list"><li class="muted">Loading…</li></ul></section>
 <section class="card"><h2>Debt payments · 30 days</h2><ul id="debts" class="list"><li class="muted">Loading…</li></ul></section>
 <section class="card"><h2>Savings progress</h2><ul id="goals" class="list"><li class="muted">Loading…</li></ul></section>
-<section class="card"><h2>Automatic weekly checklist</h2><p class="muted">This week's actions are generated from your saved schedules and safe cash-flow forecast.</p><a href="/checklist">Open this week's checklist →</a></section>
-<section class="card"><h2>Checklist</h2><p id="checklist-summary" class="muted">Loading checklist…</p><a href="/checklist">Review payday actions →</a></section>
+<section class="card"><h2>This week’s checklist</h2><p id="checklist-summary" class="muted">Loading checklist…</p><a href="/checklist">Review payday actions →</a></section>
 <section class="card"><h2>Recent transactions</h2><ul id="transactions" class="list"><li class="muted">Loading…</li></ul><a href="/transactions">Record or review transactions →</a></section>
 </div></main>
 <script>
@@ -225,36 +230,58 @@ function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=
 function dollars(cents){return new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(cents/100);}
 async function api(url){const r=await fetch(url);const d=await r.json().catch(()=>({}));if(!r.ok)throw Error("Could not load dashboard data.");return d;}
 function renderList(id,items,empty,make){const list=document.getElementById(id);list.replaceChildren();if(!items.length){list.appendChild(el("li","muted",empty));return;}for(const item of items){const li=el("li","");make(li,item);list.appendChild(li);}}
-async function load(){const d=await api("/api/dashboard");
+function shortDate(value){const [year,month,day]=value.split("-").map(Number);return new Date(year,month-1,day).toLocaleDateString(undefined,{month:"short",day:"numeric"});}
+async function load(){
 let payPeriodForecast=null;try{payPeriodForecast=await api("/api/cash-flow/pay-periods");}catch(error){}
+const d=await api("/api/dashboard");
 const metrics=document.getElementById("metrics");metrics.replaceChildren();
 const metricValues=payPeriodForecast?[
-["Current cash",dollars(payPeriodForecast.current_cash_cents)],
-["Reserved cash",dollars(payPeriodForecast.reserved_cash_cents)],
-["Maximum spendable",dollars(payPeriodForecast.max_spendable_cents)],
-["Spendable while keeping target",dollars(payPeriodForecast.spendable_while_keeping_target_cents)],
-["Pay-period warnings",String(payPeriodForecast.warnings.length)]
+["Maximum spendable",dollars(payPeriodForecast.max_spendable_cents),"cfe-safe-hero","Based on the lowest projected ending balance."],
+[payPeriodForecast.cash_baseline_confirmed?"Current cash":"Estimated current cash",dollars(payPeriodForecast.current_cash_cents)],
+["Spendable while keeping target",dollars(payPeriodForecast.spendable_while_keeping_target_cents),"","Target: "+dollars(payPeriodForecast.end_of_period_target_cents)]
 ]:[["Pay-period forecast","Unavailable"]];
-for(const [label,value] of metricValues){const card=el("div","metric","");card.appendChild(el("span","",label));card.appendChild(el("strong","",value));metrics.appendChild(card);}
+for(const [label,value,kind,note] of metricValues){
+const card=el("div",kind?"metric "+kind:"metric","");card.append(el("span","",label),el("strong","",value));
+if(note)card.appendChild(el("small","",note));metrics.appendChild(card);
+}
+const warnings=payPeriodForecast?.warnings||[];
+const firstBill=payPeriodForecast?.bill_shortfalls?.[0];
+const warningBox=document.getElementById("cfe-forecast-warning");
+warningBox.hidden=!warnings.length;
+document.getElementById("forecast-warning-message").textContent=firstBill?
+firstBill.name+" due "+shortDate(firstBill.due_date)+" is short "+dollars(firstBill.shortfall_cents)+".":
+warnings.length+" projected cash or carry-over "+(warnings.length===1?"gap.":"gaps.");
 renderList("paydays",d.next_paydays,"No upcoming paydays found.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · "+dollars(x.amount_cents)));li.appendChild(el("div","detail",x.date));});
-renderList("bills",d.upcoming_bills,"No saved bills due in the next 30 days.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · "+dollars(x.amount_cents)));li.appendChild(el("div","detail",x.date+" · "+x.category+(x.autopay?" · autopay":"")));});
+const calendarEnd=new Date();calendarEnd.setDate(calendarEnd.getDate()+30);
+const cutoff=calendarEnd.getFullYear()+"-"+String(calendarEnd.getMonth()+1).padStart(2,"0")+"-"+String(calendarEnd.getDate()).padStart(2,"0");
+const upcomingBills=payPeriodForecast?.periods.flatMap(p=>p.bills)
+ .filter(bill=>!bill.cancelled&&bill.amount_cents>0&&bill.due_date<=cutoff)
+ .sort((a,b)=>a.due_date.localeCompare(b.due_date))||[];
+renderList("bills",upcomingBills,payPeriodForecast?"No unpaid bills in the forecast for the next 30 days.":"Bill forecast unavailable.",(li,x)=>{
+ li.appendChild(el("div","item-title",x.name+" · "+dollars(x.amount_cents)+" left"));
+ li.appendChild(el("div","detail",shortDate(x.due_date)+(x.paid_amount_cents?" · "+dollars(x.paid_amount_cents)+" recorded":"")+(x.autopay?" · Autopay":"")));
+});
 renderList("debts",d.upcoming_debts,"No debt due dates found in the next 30 days.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · minimum "+dollars(x.minimum_payment_cents)));li.appendChild(el("div","detail",x.date+" · balance "+dollars(x.balance_cents)));});
-renderList("goals",d.savings_goals,"No active savings goals.",(li,x)=>{const ongoing=x.target_amount_cents===0;const savedText=ongoing?dollars(x.current_balance_cents)+" saved · ongoing":dollars(x.current_balance_cents)+" / "+dollars(x.target_amount_cents);li.appendChild(el("div","item-title",x.name+" · "+savedText));li.appendChild(el("div","detail",(ongoing?"Ongoing savings":x.progress_percent+"% saved")+" · "+dollars(x.contribution_per_period_cents||0)+" per pay period"));if(!ongoing){const track=el("div","progress","");const fill=el("div","fill","");fill.style.width=x.progress_percent+"%";track.appendChild(fill);li.appendChild(track);}});
+const currentSavings=payPeriodForecast?.periods.find(p=>p.is_current_period)?.savings||[];
+renderList("goals",d.savings_goals,"No active savings goals.",(li,x)=>{const ongoing=x.target_amount_cents===0;const savedText=ongoing?dollars(x.current_balance_cents)+" saved · ongoing":dollars(x.current_balance_cents)+" / "+dollars(x.target_amount_cents);li.appendChild(el("div","item-title",x.name+" · "+savedText));li.appendChild(el("div","detail",(ongoing?"Ongoing savings":x.progress_percent+"% saved")+(ongoing?" · "+dollars(x.contribution_per_period_cents||0)+" per pay period":" · "+dollars(currentSavings.find(goal=>goal.goal_id===x.id)?.amount_cents||0)+" planned this period")));if(!ongoing){const track=el("div","progress","");const fill=el("div","fill","");fill.style.width=x.progress_percent+"%";track.appendChild(fill);li.appendChild(track);}});
 
 document.getElementById("checklist-summary").textContent=d.pending_checklist_count?d.pending_checklist_count+" pending or attention-needed action(s).":"No pending checklist actions.";
 renderList("transactions",d.recent_transactions,"No transactions recorded yet.",(li,x)=>{const sign=x.amount_cents<0?"−":"";li.appendChild(el("div","item-title",x.description+" · "+sign+dollars(Math.abs(x.amount_cents))));li.appendChild(el("div","detail",x.transaction_date+" · "+x.category+(x.account_name?" · "+x.account_name:"")));});
 const root=document.getElementById("pay-period-summary");root.replaceChildren();
 if(payPeriodForecast){
-root.appendChild(el("div","item-title",dollars(payPeriodForecast.max_spendable_cents)+" maximum spendable across the forecast"));
-root.appendChild(el("div","detail","Spendable while keeping your target: "+dollars(payPeriodForecast.spendable_while_keeping_target_cents)));
-root.appendChild(el("div","detail","Current cash "+dollars(payPeriodForecast.current_cash_cents)+" · Reserved for bills, savings, and debt "+dollars(payPeriodForecast.reserved_cash_cents)));
 const next=payPeriodForecast.periods.find(p=>!p.is_current_period);
-if(next)root.appendChild(el("div","detail","Next pay period starts "+next.start_date+" · income "+dollars(next.income_cents)+" · bills "+dollars(next.bills_cents)+" · savings "+dollars(next.savings_cents)+" · debt "+dollars(next.debt_payments_cents)));
-if(payPeriodForecast.warnings.length)root.appendChild(el("div","detail",payPeriodForecast.warnings.length+" cash or target warning(s) across the next three months."));
+root.appendChild(el("div","detail","Reserved cash across the forecast: "+dollars(payPeriodForecast.reserved_cash_cents)));
+if(next){
+ root.appendChild(el("div","item-title","Starts "+shortDate(next.start_date)));
+ root.appendChild(el("div","detail",dollars(next.income_cents)+" income · "+dollars(next.outflow_cents)+" planned out"));
+}else{root.appendChild(el("div","detail","No upcoming pay period in the forecast."));}
 }else{root.textContent="Pay-period forecast unavailable.";}
 }
 async function loadCashSnapshotControl(){
   const settings=await api("/api/household/settings");
+  if(!settings.starting_cash_effective_week||location.hash==="#dashboard-cash-snapshot-form"){
+    document.getElementById("dashboard-cash-confirmation").open=true;
+  }
   const amount=document.getElementById("dashboard-cash-amount");
   const week=document.getElementById("dashboard-cash-week");
   const weekdays={Monday:1,Tuesday:2,Wednesday:3,Thursday:4,Friday:5,Saturday:6,Sunday:0};

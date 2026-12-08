@@ -724,6 +724,11 @@ def test_future_linked_debt_payment_updates_balance_only_when_date_arrives(tmp_p
         },
     )
     assert response.status_code == 201, response.text
+    # The previous release stored 24 even though later migrations had run.
+    with database.connect() as db:
+        db.execute("PRAGMA user_version = 24")
+    database.initialize_database()
+
     with database.connect() as db:
         balance_before_due = db.execute(
             "SELECT balance_cents FROM credit_cards WHERE id = ?", (debt_id,)

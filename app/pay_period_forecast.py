@@ -1,6 +1,7 @@
 """Pure pay-period cash projection and backward carry-over calculations."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 
 _OUTFLOW_FIELDS = ("bills_cents", "savings_cents", "debt_payments_cents", "other_expenses_cents")
@@ -108,7 +109,8 @@ def transaction_reservation_impact(transaction_amount_cents: int, available_cash
 
 def plan_savings_contributions(goals: Sequence[Mapping], period_starts: Sequence[str],
                                actual_contributions: Mapping[tuple[int, str], int] | None = None,
-                               completed_periods: set[tuple[int, str]] | None = None) -> list[dict]:
+                               completed_periods: set[tuple[int, str]] | None = None,
+                               later_period_starts: Sequence[str] = ()) -> list[dict]:
     """Plan dated and ongoing savings contributions across pay periods.
 
     Dated goals divide the remaining target over the remaining eligible periods
@@ -133,6 +135,7 @@ def plan_savings_contributions(goals: Sequence[Mapping], period_starts: Sequence
                              ("ongoing_per_period_cents", ongoing)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{field} must be a non-negative integer")
+        later_period_count = bisect_right(later_period_starts, deadline) if deadline else 0
         remaining = max(0, target - saved)
         goal_periods = []
         for index, period_start in enumerate(period_starts):
@@ -145,7 +148,7 @@ def plan_savings_contributions(goals: Sequence[Mapping], period_starts: Sequence
                 if period_start > deadline or remaining == 0 or completed:
                     planned = 0
                 else:
-                    periods_left = sum(1 for start in period_starts[index:] if start <= deadline)
+                    periods_left = later_period_count + sum(1 for start in period_starts[index:] if start <= deadline)
                     planned = (remaining + periods_left - 1) // periods_left if periods_left else 0
             else:
                 planned = 0 if completed else max(0, ongoing - actual)
@@ -161,7 +164,7 @@ def plan_savings_contributions(goals: Sequence[Mapping], period_starts: Sequence
             "name": goal.get("name", "Savings goal"),
             "periods": goal_periods,
             "remaining_target_cents": remaining,
-            "deadline_shortfall_cents": remaining if deadline else 0,
+            "deadline_shortfall_cents": remaining if deadline and not later_period_count else 0,
         })
     return results
 
@@ -217,7 +220,7 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
         amount = payment.get("amount_cents")
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
             raise ValueError("actual payment amounts must be positive integer cents")
-        if as_of <= day <= horizon_end:
+        if day <= horizon_end:
             actual_by_debt.setdefault(debt_id, []).append(payment)
 
     for debt in debts:
@@ -235,28 +238,34 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
         for day in monthly_dates(debt.get("interest_date")):
             events.append((day, 0, debt_id, debt, "interest"))
         scheduled_payment_dates = monthly_dates(debt.get("next_due_date"))
-        actuals = sorted(actual_by_debt.get(debt_id, []), key=lambda item: item["date"])
-        used_actual_ids = set()
+        due_anchor = debt.get("next_due_date")
+        paid_by_due_date: dict[date, int] = {}
+        for payment in actual_by_debt.get(debt_id, []):
+            paid_on = date.fromisoformat(payment["date"])
+            if due_anchor:
+                # Consider the preceding cycle even when the saved next due
+                # date has already advanced. A payment can cover only one cycle.
+                due_day = date.fromisoformat(due_anchor).day
+                month_index = paid_on.year * 12 + paid_on.month - 1
+                nearby_due_dates = []
+                for offset in (-1, 0, 1):
+                    year, month0 = divmod(month_index + offset, 12)
+                    month = month0 + 1
+                    nearby_due_dates.append(date(year, month, min(due_day, monthrange(year, month)[1])))
+                nearest = min(nearby_due_dates, key=lambda due: (abs((paid_on - due).days), due))
+                paid_by_due_date[nearest] = paid_by_due_date.get(nearest, 0) + payment["amount_cents"]
+            if as_of <= paid_on and not payment.get("already_applied"):
+                events.append((paid_on, 1, debt_id, debt, "actual_payment", payment["amount_cents"]))
+
         for day in scheduled_payment_dates:
-            matching = next((item for item in actuals
-                             if item.get("id") not in used_actual_ids
-                             and abs((date.fromisoformat(item["date"]) - day).days) <= 31), None)
-            if matching:
-                used_actual_ids.add(matching.get("id"))
-                events.append((date.fromisoformat(matching["date"]), 1, debt_id, debt,
-                               "actual_payment", matching))
-            else:
-                events.append((day, 1, debt_id, debt, "payment", None))
-        for item in actuals:
-            if item.get("id") not in used_actual_ids:
-                events.append((date.fromisoformat(item["date"]), 1, debt_id, debt,
-                               "actual_payment", item))
+            remaining_payment = max(0, planned - paid_by_due_date.get(day, 0))
+            if remaining_payment:
+                events.append((day, 1, debt_id, debt, "payment", remaining_payment))
 
     balances = {debt.get("id"): debt.get("balance_cents", 0) for debt in debts}
     debt_events = []
     for event_item in sorted(events, key=lambda event: (event[0], event[1], event[2])):
         day, _, debt_id, debt, event_type = event_item[:5]
-        actual_payment = event_item[5] if len(event_item) > 5 else None
         balance = balances.get(debt_id, 0)
         if balance <= 0:
             continue
@@ -268,10 +277,7 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
             balances[debt_id] = balance + interest
             amount = interest
         else:
-            payment_amount = (
-                actual_payment["amount_cents"] if is_actual_payment
-                else debt.get("planned_payment_cents", 0) or debt.get("minimum_payment_cents", 0)
-            )
+            payment_amount = event_item[5]
             amount = payment_amount if is_actual_payment else min(balance, payment_amount)
             balances[debt_id] = max(0, balance - payment_amount)
             event_type = "payment"

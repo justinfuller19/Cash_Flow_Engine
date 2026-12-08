@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "cashflow.db"
 
 #: Current schema version. Bump when adding a migration to _apply_migrations().
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 28
 
 
 def base_database_path() -> Path:
@@ -733,10 +733,10 @@ def _apply_migrations(db: sqlite3.Connection) -> None:
                 "ALTER TABLE transactions ADD COLUMN debt_balance_applied "
                 "INTEGER NOT NULL DEFAULT 0 CHECK(debt_balance_applied IN (0, 1))"
             )
-        db.execute(
-            """UPDATE transactions SET debt_balance_applied = 1
-               WHERE linked_obligation_type = 'debt' AND transaction_type = 'expense'"""
-        )
+            db.execute(
+                """UPDATE transactions SET debt_balance_applied = 1
+                   WHERE linked_obligation_type = 'debt' AND transaction_type = 'expense'"""
+            )
 
     if version < 27:
         # Version 27 supports a one-off bill amount override or cancellation
@@ -757,4 +757,25 @@ def _apply_migrations(db: sqlite3.Connection) -> None:
         db.execute(
             "CREATE INDEX IF NOT EXISTS idx_bill_occurrence_overrides_due "
             "ON bill_occurrence_overrides(bill_id, due_date)"
+        )
+
+    if version < 28:
+        # Remember each auto-posted occurrence independently of the ledger
+        # row so deleting or editing an entry does not recreate it.
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS scheduled_ledger_posts (
+                obligation_type TEXT NOT NULL CHECK(obligation_type IN ('income', 'bill')),
+                obligation_id INTEGER NOT NULL,
+                occurrence_date TEXT NOT NULL,
+                PRIMARY KEY (obligation_type, obligation_id, occurrence_date)
+            )"""
+        )
+        db.execute(
+            """INSERT OR IGNORE INTO scheduled_ledger_posts
+               (obligation_type, obligation_id, occurrence_date)
+               SELECT linked_obligation_type, linked_obligation_id, transaction_date
+               FROM transactions
+               WHERE linked_obligation_type IN ('income', 'bill')
+                 AND linked_obligation_id IS NOT NULL
+                 AND notes = 'Automatically posted to the internal ledger; edit or delete to correct.'"""
         )

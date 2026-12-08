@@ -95,3 +95,11 @@ The rolling pay-period forecast is the only user-facing cash-flow forecast.
 - The Sunday weekly forecast email and its systemd timer are retired. Daily due-date and shortfall reminders remain and direct the household to the pay-period forecast.
 
 The former mandatory buffer, safe-surplus allocation workflow, and single-payday allocation waterfall must not be reintroduced. Legacy database columns and historical rows may remain where removing them would risk existing household data.
+
+## Reconciliation and longer savings deadlines
+
+- One recorded paycheck can replace one scheduled occurrence. A paycheck recorded on or before the forecast date remains part of current ledger cash.
+- A linked bill payment applies to the nearest eligible due date once. Partial payments leave the unpaid balance on that date.
+- A recorded card payment reduces the planned amount for its nearest monthly due-date cycle, including when the saved next due date has already advanced.
+- Deleting an automatically posted ledger entry leaves the underlying schedule intact and prevents that occurrence from being posted automatically again.
+- For savings deadlines after the report horizon, use all pay periods through the deadline to calculate contributions. Show only the portions due in the three-month forecast.

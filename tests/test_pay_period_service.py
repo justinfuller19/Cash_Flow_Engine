@@ -155,10 +155,10 @@ def test_pay_period_report_page_is_printable_and_exposes_report_fields():
     client = _client()
     response = client.get("/pay-periods")
     assert response.status_code == 200
-    assert "Three-Month Pay-Period Forecast" in response.text
+    assert "<h1>Pay-period forecast</h1>" in response.text
     assert "Print / Save PDF" in response.text
     assert "/api/cash-flow/pay-periods" in response.text
-    assert "Carry above target" in response.text
+    assert "Carry forward to stay on plan" in response.text
     assert "break-inside:avoid" in response.text
     assert "bill-override-edit" in response.text
     assert "bill-override-cancel" in response.text
@@ -502,3 +502,142 @@ def test_owner_150_dollar_purchase_requires_confirmation_and_reports_p3_bill_sho
         "due_date": (second_future_payday + timedelta(days=1)).isoformat(),
         "shortfall_cents": 5000,
     }]
+
+
+def test_early_paycheck_counts_in_cash_but_not_again_in_next_period():
+    client = _client()
+    with database.connect() as db:
+        db.execute("INSERT INTO cash_balance_snapshots (effective_week_start, balance_cents) VALUES ('2026-11-01', 50000)")
+        person = db.execute("INSERT INTO persons (name) VALUES ('Household')").lastrowid
+        income_id = db.execute(
+            """INSERT INTO income_sources (person_id, name, net_amount_cents, frequency, next_payday)
+               VALUES (?, 'Employer', 100000, 'weekly', '2026-11-09')""",
+            (person,),
+        ).lastrowid
+        db.execute(
+            """INSERT INTO transactions (transaction_date, category, transaction_type, description,
+                                         amount_cents, linked_obligation_type, linked_obligation_id)
+               VALUES ('2026-11-07', 'paychecks', 'income', 'Early paycheck', 100000, 'income', ?)""",
+            (income_id,),
+        )
+
+    report = client.get("/api/cash-flow/pay-periods?as_of_date=2026-11-08").json()
+    by_start = {period["start_date"]: period for period in report["periods"]}
+    assert report["current_cash_cents"] == 150000
+    assert by_start["2026-11-09"]["income_cents"] == 0
+    assert by_start["2026-11-09"]["projected_ending_cash_cents"] == 150000
+    assert by_start["2026-11-16"]["income_cents"] == 100000
+
+
+def test_partial_bill_payment_leaves_remainder_and_covers_only_one_occurrence():
+    from app.pay_period_service import post_due_scheduled_transactions
+
+    client = _client()
+    with database.connect() as db:
+        db.execute("INSERT INTO cash_balance_snapshots (effective_week_start, balance_cents) VALUES ('2026-11-01', 50000)")
+        bill_id = db.execute(
+            """INSERT INTO bills (name, amount_cents, next_due_date, category, frequency, flexible_window_days)
+               VALUES ('Electric', 12000, '2026-11-10', 'utilities', 'weekly', 7)"""
+        ).lastrowid
+        db.execute(
+            """INSERT INTO transactions (transaction_date, category, transaction_type, description,
+                                         amount_cents, linked_obligation_type, linked_obligation_id)
+               VALUES ('2026-11-09', 'utilities', 'expense', 'Partial electric', -2000, 'bill', ?)""",
+            (bill_id,),
+        )
+
+    report = client.get("/api/cash-flow/pay-periods?as_of_date=2026-11-10").json()
+    bills = {bill["due_date"]: bill for period in report["periods"] for bill in period["bills"]}
+    assert report["current_cash_cents"] == 48000
+    assert bills["2026-11-10"]["amount_cents"] == 10000
+    assert bills["2026-11-10"]["paid_amount_cents"] == 2000
+    assert bills["2026-11-17"]["amount_cents"] == 12000
+    with database.connect() as db:
+        posted = post_due_scheduled_transactions(db, date(2026, 11, 10))
+        assert posted["posted_bills"] == 0
+
+
+def test_card_payment_covers_its_own_cycle_and_keeps_next_month_due():
+    client = _client()
+    with database.connect() as db:
+        debt_id = db.execute(
+            """INSERT INTO credit_cards (name, balance_cents, minimum_payment_cents, next_due_date)
+               VALUES ('Card', 100000, 10000, '2026-12-15')"""
+        ).lastrowid
+        db.executemany(
+            """INSERT INTO transactions (transaction_date, category, transaction_type, description,
+                                         amount_cents, linked_obligation_type, linked_obligation_id,
+                                         debt_balance_applied)
+               VALUES (?, 'utilities', 'expense', ?, ?, 'debt', ?, 1)""",
+            [
+                ("2026-11-15", "November payment", -10000, debt_id),
+                ("2026-12-10", "Partial December payment", -2000, debt_id),
+            ],
+        )
+
+    november = client.get("/api/cash-flow/pay-periods?as_of_date=2026-11-20").json()
+    december = client.get("/api/cash-flow/pay-periods?as_of_date=2026-12-12").json()
+    for report, expected in [(november, 10000), (december, 8000)]:
+        planned = {
+            event["date"]: event["amount_cents"] for period in report["periods"]
+            for event in period["debt_events"] if event["type"] == "payment" and not event["actual"]
+        }
+        assert planned["2026-12-15"] == expected
+        assert planned["2027-01-15"] == 10000
+
+
+def test_undo_auto_posted_paycheck_and_bill_survives_refresh_and_upgrade():
+    client = _client()
+    today = date.today().isoformat()
+    with database.connect() as db:
+        person = db.execute("INSERT INTO persons (name) VALUES ('Household')").lastrowid
+        income_id = db.execute(
+            """INSERT INTO income_sources (person_id, name, net_amount_cents, frequency, next_payday)
+               VALUES (?, 'Employer', 50000, 'irregular', ?)""",
+            (person, today),
+        ).lastrowid
+        bill_id = db.execute(
+            """INSERT INTO bills (name, amount_cents, next_due_date, category, frequency)
+               VALUES ('Electric', 12000, ?, 'utilities', 'irregular')""",
+            (today,),
+        ).lastrowid
+        # Existing installations have ledger rows but no occurrence markers.
+        db.executemany(
+            """INSERT INTO transactions (transaction_date, category, transaction_type, description,
+                                         amount_cents, linked_obligation_type, linked_obligation_id, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'Automatically posted to the internal ledger; edit or delete to correct.')""",
+            [
+                (today, "paychecks", "income", "Paycheck received", 50000, "income", income_id),
+                (today, "utilities", "expense", "Bill paid", -12000, "bill", bill_id),
+            ],
+        )
+        db.execute("DROP TABLE scheduled_ledger_posts")
+        db.execute("PRAGMA user_version = 24")
+    database.initialize_database()
+    for transaction in client.get("/api/transactions").json():
+        assert client.delete(f"/api/transactions/{transaction['id']}").status_code == 200
+
+    report = client.get("/api/cash-flow/pay-periods").json()
+    assert report["auto_posted"]["transaction_ids"] == []
+    assert report["periods"][0]["bills_cents"] == 12000
+    assert client.get("/api/transactions").json() == []
+
+
+def test_long_term_savings_deadline_counts_pay_periods_beyond_display_horizon():
+    client = _client()
+    with database.connect() as db:
+        person = db.execute("INSERT INTO persons (name) VALUES ('Household')").lastrowid
+        db.execute(
+            """INSERT INTO income_sources (person_id, name, net_amount_cents, frequency, next_payday)
+               VALUES (?, 'Employer', 100000, 'monthly', '2026-11-08')""",
+            (person,),
+        )
+        db.execute(
+            """INSERT INTO savings_goals (name, target_amount_cents, target_date)
+               VALUES ('Trip', 120000, '2027-10-08')"""
+        )
+
+    report = client.get("/api/cash-flow/pay-periods?as_of_date=2026-11-08").json()
+    assert [period["savings_cents"] for period in report["periods"]] == [10000] * 4
+    assert report["savings_goals"][0]["remaining_target_cents"] == 80000
+    assert report["savings_goals"][0]["deadline_shortfall_cents"] == 0

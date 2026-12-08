@@ -277,3 +277,7 @@ The pay-period forecast supersedes the old weekly/buffer planning model. The fol
 - The weekly calculation API remains only for internal checklist/reminder compatibility; it is not a user-facing report or a source of truth.
 
 The shared theme is now light-only regardless of the device's dark-mode preference. The former dark palette has been removed, and the dashboard header and accent colors use a brighter teal/green palette.
+
+## Pay-period accuracy follow-up
+
+The forecast reconciles early paychecks once, keeps partial bills and card payments visible, and uses the full savings deadline to calculate each period's planned contribution. Automatic ledger entries can be undone from Transactions. The dashboard shows remaining bills and the next period, and the forecast uses expandable pay-period cards with a printable breakdown.
