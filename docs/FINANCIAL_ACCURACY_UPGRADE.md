@@ -330,3 +330,11 @@ Historical weekly/buffer phases above remain for project history only. The pay-p
 - [x] Remember automatic postings independently of their editable ledger entries so undo survives refresh.
 - [x] Count future pay periods through the savings deadline while keeping the visible report at three months.
 - [x] Show the spending limit, carry-forward requirement, and remaining bills directly on the dashboard and forecast.
+
+## Checklist and ledger reconciliation follow-up
+
+- [x] Use the pay-period forecast for checklist amounts and daily reminders while keeping the checklist's weekly review window.
+- [x] Record checklist savings as linked expenses and correct legacy checklist entries during upgrade.
+- [x] Require confirmation before an expense edit creates or worsens a shortfall.
+- [x] Keep paid bills in their due-date period without reserving cash again.
+- [x] Remove unused calendar and reservation helpers and obsolete dashboard styles.

@@ -256,7 +256,7 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
     for item in income_occurrences:
         payday = item["date"]
         period = paycheck_period_by_date.get(payday)
-        if payday <= today or period is None or (item["income_source_id"], payday) in matched_paychecks:
+        if payday < today or period is None or (item["income_source_id"], payday) in matched_paychecks:
             continue
         period["income_items"].append({
             **item, "date": payday.isoformat(), "period_start_date": period["start_date"],
@@ -343,8 +343,6 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
             )
             paid_amount = min(scheduled_amount, paid_by_date.get(due_date, 0))
             remaining_amount = scheduled_amount - paid_amount
-            if paid_amount and not remaining_amount:
-                continue
             item = {
                 "bill_id": bill["id"],
                 "name": bill["name"],
@@ -361,7 +359,7 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
 
     debt_rows = [dict(row) for row in db.execute(
         """SELECT id, name, balance_cents, minimum_payment_cents,
-                  planned_payment_cents, apr_percent, next_due_date, interest_date, active
+                  planned_payment_cents, apr_percent, next_due_date, due_day_of_month, interest_date, active
            FROM credit_cards WHERE active = 1 ORDER BY id"""
     ).fetchall()]
     actual_debt_payments = [

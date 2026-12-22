@@ -39,6 +39,8 @@ class TransactionUpdate(BaseModel):
     account_name: str | None = Field(default=None, max_length=120)
     notes: str | None = Field(default=None, max_length=1000)
 
+    confirm_reserved_bill_impact: bool = False
+
     @model_validator(mode="before")
     @classmethod
     def reject_null_required_fields(cls, value: Any) -> Any:

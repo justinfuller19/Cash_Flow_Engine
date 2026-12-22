@@ -274,7 +274,7 @@ The pay-period forecast supersedes the old weekly/buffer planning model. The fol
 - Single-payday plan generation and preview endpoints return HTTP 410. Saved plan history remains readable and deletable.
 - The pure single-payday allocation engine and its unused schemas/tests have been removed.
 - The Sunday weekly email forecast and systemd units are removed. The updater disables and removes those units on existing Raspberry Pi installations.
-- The weekly calculation API remains only for internal checklist/reminder compatibility; it is not a user-facing report or a source of truth.
+- The weekly calculation API remains for compatibility. The checklist and reminders now read the pay-period forecast.
 
 The shared theme is now light-only regardless of the device's dark-mode preference. The former dark palette has been removed, and the dashboard header and accent colors use a brighter teal/green palette.
 

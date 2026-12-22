@@ -19,6 +19,44 @@ def _financial_week_start(today: date | None = None) -> date:
     return today - timedelta(days=(today.weekday() - weekday) % 7)
 
 
+def _savings_goal_id_from_notes(notes: str | None) -> int | None:
+    prefix = "cashflow_savings_goal_id="
+    for part in (notes or "").split(";"):
+        if part.startswith(prefix):
+            try:
+                return int(part[len(prefix):])
+            except ValueError:
+                return None
+    return None
+
+
+def adjust_savings_contribution(db, notes: str | None, transaction_date: str,
+                                 transaction_type: str, amount_cents: int, direction: int) -> int | None:
+    goal_id = _savings_goal_id_from_notes(notes)
+    if goal_id is None or transaction_type != "expense":
+        return goal_id
+    if date.fromisoformat(transaction_date) <= date.today():
+        db.execute(
+            "UPDATE savings_goals SET current_balance_cents = MAX(0, current_balance_cents + ?) WHERE id = ?",
+            (abs(amount_cents) * direction, goal_id),
+        )
+    return goal_id
+
+
+def refresh_last_savings_contribution_date(db, goal_id: int) -> None:
+    latest = db.execute(
+        """SELECT MAX(transaction_date) FROM transactions
+           WHERE transaction_type = 'expense' AND amount_cents < 0
+             AND transaction_date <= ?
+             AND notes LIKE ?""",
+        (date.today().isoformat(), f"%cashflow_savings_goal_id={goal_id};%"),
+    ).fetchone()[0]
+    db.execute(
+        "UPDATE savings_goals SET last_contribution_date = ? WHERE id = ?",
+        (latest, goal_id),
+    )
+
+
 def _weekly_target(remaining_cents: int, target_date: date | None, schedule_start: date) -> int:
     if remaining_cents <= 0 or target_date is None or target_date < schedule_start:
         return 0

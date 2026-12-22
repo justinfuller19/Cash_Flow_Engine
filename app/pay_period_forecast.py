@@ -71,42 +71,6 @@ def calculate_pay_periods(periods: Sequence[Mapping[str, int | str]], end_of_per
     }
 
 
-def transaction_reservation_impact(transaction_amount_cents: int, available_cash_cents: int,
-                                   reserved_bills: Sequence[Mapping[str, int | str]]) -> dict:
-    """List new bill underfunding caused by a proposed expense; never mutates data."""
-    for field, value in (("transaction_amount_cents", transaction_amount_cents),
-                         ("available_cash_cents", available_cash_cents)):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"{field} must be a non-negative integer")
-    validated = []
-    for bill in reserved_bills:
-        amount, paid = bill.get("amount_cents", 0), bill.get("paid_cents", 0)
-        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (amount, paid)):
-            raise ValueError("bill amounts must be non-negative integer cents")
-        validated.append((bill, max(0, amount - paid)))
-
-    def funded_by_bill(cash: int) -> list[int]:
-        remaining = cash
-        allocations = []
-        for _, unpaid in validated:
-            funded = min(unpaid, remaining)
-            allocations.append(funded)
-            remaining -= funded
-        return allocations
-
-    before = funded_by_bill(available_cash_cents)
-    after = funded_by_bill(max(0, available_cash_cents - transaction_amount_cents))
-    impacted = []
-    for (bill, _), before_funded, after_funded in zip(validated, before, after):
-        newly_unfunded = max(0, before_funded - after_funded)
-        if newly_unfunded:
-            impacted.append({"name": bill.get("name", "Bill"), "due_date": bill.get("due_date"),
-                             "unfunded_cents": newly_unfunded})
-    return {"requires_confirmation": bool(impacted),
-            "remaining_cash_after_transaction_cents": max(0, available_cash_cents - transaction_amount_cents),
-            "underfunded_bills": impacted,
-            "total_bill_shortfall_cents": sum(x["unfunded_cents"] for x in impacted)}
-
 def plan_savings_contributions(goals: Sequence[Mapping], period_starts: Sequence[str],
                                actual_contributions: Mapping[tuple[int, str], int] | None = None,
                                completed_periods: set[tuple[int, str]] | None = None,
@@ -195,16 +159,16 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
     }
     debt_results = []
 
-    def monthly_dates(anchor_text: str | None) -> list[date]:
-        if not anchor_text:
+    def monthly_dates(anchor_text: str | None, day_of_month: int | None = None) -> list[date]:
+        if not anchor_text and not day_of_month:
             return []
-        anchor = date.fromisoformat(anchor_text)
+        anchor = date.fromisoformat(anchor_text) if anchor_text else as_of
         anchor_month = date(anchor.year, anchor.month, 1)
         as_of_month = date(as_of.year, as_of.month, 1)
         cursor = max(anchor_month, as_of_month)
         dates = []
         while cursor <= horizon_end:
-            day = min(anchor.day, monthrange(cursor.year, cursor.month)[1])
+            day = min(day_of_month or anchor.day, monthrange(cursor.year, cursor.month)[1])
             candidate = date(cursor.year, cursor.month, day)
             if as_of <= candidate <= horizon_end:
                 dates.append(candidate)
@@ -237,15 +201,15 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
             raise ValueError("apr_percent must be non-negative")
         for day in monthly_dates(debt.get("interest_date")):
             events.append((day, 0, debt_id, debt, "interest"))
-        scheduled_payment_dates = monthly_dates(debt.get("next_due_date"))
         due_anchor = debt.get("next_due_date")
+        due_day = date.fromisoformat(due_anchor).day if due_anchor else debt.get("due_day_of_month")
+        scheduled_payment_dates = monthly_dates(due_anchor, due_day)
         paid_by_due_date: dict[date, int] = {}
         for payment in actual_by_debt.get(debt_id, []):
             paid_on = date.fromisoformat(payment["date"])
-            if due_anchor:
+            if due_day:
                 # Consider the preceding cycle even when the saved next due
                 # date has already advanced. A payment can cover only one cycle.
-                due_day = date.fromisoformat(due_anchor).day
                 month_index = paid_on.year * 12 + paid_on.month - 1
                 nearby_due_dates = []
                 for offset in (-1, 0, 1):
@@ -500,3 +464,31 @@ def bill_funding_shortfalls_from_forecast(forecast: Mapping) -> list[dict]:
                 "shortfall_cents": -ending,
             })
     return shortfalls
+
+
+def forecast_edit_impact(before: Mapping, after: Mapping) -> dict:
+    """Report new or worsened shortfalls after a pending ledger edit."""
+    previous = {
+        (bill["bill_id"], bill["due_date"]): bill["shortfall_cents"]
+        for bill in before["bill_shortfalls"]
+    }
+    impacted = []
+    for bill in after["bill_shortfalls"]:
+        additional = bill["shortfall_cents"] - previous.get((bill["bill_id"], bill["due_date"]), 0)
+        if additional > 0:
+            impacted.append({"name": bill["name"], "due_date": bill["due_date"], "unfunded_cents": additional})
+
+    previous_cash = {
+        period["start_date"]: period["negative_cash_shortfall_cents"] for period in before["periods"]
+    }
+    excess = max(
+        (period["negative_cash_shortfall_cents"] - previous_cash.get(period["start_date"], 0)
+         for period in after["periods"]),
+        default=0,
+    ) if before["cash_baseline_confirmed"] else 0
+    return {
+        "requires_confirmation": bool(impacted) or excess > 0,
+        "underfunded_bills": impacted,
+        "total_bill_shortfall_cents": sum(bill["unfunded_cents"] for bill in impacted),
+        "exceeds_max_spendable_cents": max(0, excess),
+    }

@@ -9,7 +9,9 @@ from pydantic import ValidationError
 
 from . import database
 from .forecast import occurrences_between
-from .cash_flow import weekly_cash_flow
+from .pay_period_forecast import forecast_edit_impact
+from .pay_period_service import build_pay_period_forecast
+from .savings import adjust_savings_contribution, refresh_last_savings_contribution_date
 from .checklist_schemas import ChecklistItemOut, ChecklistItemUpdate
 
 router = APIRouter()
@@ -31,66 +33,50 @@ def _financial_week(today: date | None = None) -> tuple[date, date]:
     return start, start + timedelta(days=6)
 
 
-def _ensure_automatic_checklist() -> int:
-    """Create or refresh this week's checklist from the live safe cash-flow forecast."""
+def _ensure_automatic_checklist(forecast: dict | None = None) -> int:
+    """Build this week's actions using the same obligations as the forecast."""
     start, end = _financial_week()
-    report = weekly_cash_flow(start_date=start, end_date=end, forecast_weeks=13)
-    actions: list[dict] = []
+    cutoff = end.isoformat()
+    if forecast is None:
+        with database.connect() as db:
+            forecast = build_pay_period_forecast(db)
+    actions = []
+    bill_shortfalls = {
+        (item["bill_id"], item["due_date"]): item["shortfall_cents"]
+        for item in forecast["bill_shortfalls"]
+    }
 
-    for income in report.get("expected_income", []):
-        actions.append({
-            "category": "income", "name": "Confirm paycheck: " + income["name"],
-            "requested_cents": income["amount_cents"], "funded_cents": income["amount_cents"],
-            "unfunded_cents": 0, "due_date": income["date"],
-            "note": "Expected income. Record the actual paycheck under Transactions to reconcile the forecast.",
-        })
+    def add(category, name, due_date, amount, note, shortfall=0, goal_id=None):
+        if amount > 0:
+            actions.append({
+                "category": category, "name": name, "due_date": due_date,
+                "requested_cents": amount, "funded_cents": max(0, amount - shortfall),
+                "unfunded_cents": min(amount, shortfall), "note": note, "savings_goal_id": goal_id,
+            })
 
-    for bill in report.get("bills", []):
-        if bill["status"] != "due":
-            continue
-        actions.append({
-            "category": "bill", "name": "Pay bill: " + bill["name"],
-            "requested_cents": bill["amount_cents"], "funded_cents": bill["amount_cents"],
-            "unfunded_cents": 0, "due_date": bill["due_date"],
-            "note": "Scheduled bill. Record the payment under Transactions and link it to this bill.",
-        })
+    for period in forecast["periods"]:
+        for income in period["income_items"]:
+            if income["date"] <= cutoff:
+                add("income", "Confirm paycheck: " + income["name"], income["date"], income["amount_cents"],
+                    "Record the paycheck in Transactions when received.")
+        for bill in period["bills"]:
+            if bill["due_date"] <= cutoff:
+                shortfall = bill_shortfalls.get((bill["bill_id"], bill["due_date"]), 0)
+                add("bill", "Pay bill: " + bill["name"], bill["due_date"], bill["amount_cents"],
+                    "Record the payment in Transactions and link it to this bill.", shortfall)
+        for payment in period["debt_events"]:
+            if payment["type"] == "payment" and not payment["actual"] and payment["date"] <= cutoff:
+                add("debt", "Pay debt: " + payment["debt_name"], payment["date"], payment["amount_cents"],
+                    "Record the payment in Transactions and link it to this debt.")
+        if period["is_current_period"]:
+            for goal in period["savings"]:
+                add("savings", "Save for: " + goal["name"], period["end_date"], goal["amount_cents"],
+                    "Planned contribution for this pay period.", goal_id=goal["goal_id"])
 
-    for debt in report.get("minimum_debt_payments", []):
-        # A partially paid minimum still needs an action for its remaining amount.
-        # Skip fully covered cycles and paid-off debts with a zero capped minimum.
-        if debt["amount_cents"] <= 0 or debt["status"] == "recorded":
-            continue
-        actions.append({
-            "category": "debt", "name": "Pay minimum: " + debt["name"],
-            "requested_cents": debt["amount_cents"], "funded_cents": debt["amount_cents"],
-            "unfunded_cents": 0, "due_date": debt["due_date"],
-            "note": "Required minimum payment. Record the payment under Transactions and link it to this debt.",
-        })
-
-    for goal in report.get("savings_plan", []):
-        requested = goal["planned_this_week_cents"]
-        funded = goal.get("funded_this_week_cents", 0)
-        if requested <= 0 and not goal.get("deadline_warning"):
-            continue
-        note = "Weekly savings target."
-        if goal.get("arrears_cents", 0):
-            note += " A previous weekly target was missed; see Savings Goals for the exact carryover."
-        if goal.get("deadline_warning"):
-            note += (
-                " Warning: the goal may miss its target date at the current funding rate."
-                if goal.get("target_date")
-                else " Warning: this week's ongoing savings target is not fully affordable."
-            )
-        actions.append({
-            "category": "savings", "name": "Save for: " + goal["goal_name"],
-            "savings_goal_id": goal["goal_id"],
-            "requested_cents": max(0, requested), "funded_cents": max(0, funded),
-            "unfunded_cents": max(0, goal.get("unfunded_this_week_cents", requested - funded)),
-            "due_date": end.isoformat(), "note": note,
-        })
-
-    income_total = report.get("expected_income_cents", 0) + report.get("recorded_income_cents", 0)
-    total_available = max(0, report.get("starting_cash_cents", 0) + income_total)
+    # Saved checklist plans predate signed balances. The forecast keeps the actual cash value.
+    starting_cash = max(0, forecast["current_cash_cents"])
+    income_total = sum(action["requested_cents"] for action in actions if action["category"] == "income")
+    total_available = max(0, starting_cash + income_total)
     allocated = sum(action["funded_cents"] for action in actions)
     unfunded = sum(action["unfunded_cents"] for action in actions)
 
@@ -114,7 +100,7 @@ def _ensure_automatic_checklist() -> int:
                     allocated_cents, unallocated_cents, unfunded_cents)
                    VALUES (?, ?, ?, ?, 'avalanche', 'active', 1, ?, ?, ?, ?, ?)""",
                 (date.today().isoformat(), start.isoformat(), end.isoformat(),
-                 report.get("starting_cash_cents", 0), income_total, total_available,
+                 starting_cash, income_total, total_available,
                  allocated, max(0, total_available - allocated), unfunded),
             )
             plan = db.execute(
@@ -129,20 +115,22 @@ def _ensure_automatic_checklist() -> int:
             """UPDATE payday_plans SET starting_cash_cents = ?, income_cents = ?,
                total_available_cents = ?, allocated_cents = ?, unallocated_cents = ?,
                unfunded_cents = ? WHERE id = ?""",
-            (report.get("starting_cash_cents", 0), income_total, total_available,
+            (starting_cash, income_total, total_available,
              allocated, max(0, total_available - allocated), unfunded, plan_id),
         )
 
         existing_rows = db.execute(
             "SELECT * FROM plan_items WHERE plan_id = ? ORDER BY id", (plan_id,)
         ).fetchall()
-        existing_by_key = {
-            (row["category"], row["name"], row["due_date"]): row for row in existing_rows
-        }
-        wanted_keys = set()
+        existing_by_key = {}
+        for row in existing_rows:
+            name = row["name"]
+            if row["category"] == "debt" and name.startswith("Pay minimum: "):
+                name = "Pay debt: " + name.removeprefix("Pay minimum: ")
+            existing_by_key[(row["category"], name, row["due_date"])] = row
+        retained_ids = set()
         for action in actions:
             key = (action["category"], action["name"], action["due_date"])
-            wanted_keys.add(key)
             old = existing_by_key.get(key)
             if old is None:
                 db.execute(
@@ -154,7 +142,10 @@ def _ensure_automatic_checklist() -> int:
                      action["funded_cents"], action["unfunded_cents"], action["due_date"],
                      action["note"], action.get("savings_goal_id")),
                 )
-            elif old["status"] not in ("completed", "skipped"):
+            else:
+                retained_ids.add(old["id"])
+                if old["status"] in ("completed", "skipped"):
+                    continue
                 db.execute(
                     """UPDATE plan_items SET requested_cents = ?, funded_cents = ?,
                        unfunded_cents = ?, note = ?, savings_goal_id = ? WHERE id = ?""",
@@ -164,8 +155,7 @@ def _ensure_automatic_checklist() -> int:
                 )
 
         for old in existing_rows:
-            key = (old["category"], old["name"], old["due_date"])
-            if key not in wanted_keys and old["status"] in ("pending", "attention") and old["actual_amount_cents"] is None:
+            if old["id"] not in retained_ids and old["status"] in ("pending", "attention") and old["actual_amount_cents"] is None:
                 db.execute("DELETE FROM plan_items WHERE id = ?", (old["id"],))
     return plan_id
 
@@ -182,11 +172,10 @@ def _day_of_month(day: int, start: date) -> date:
 
 @router.get("/api/dashboard")
 def dashboard_summary():
-    automatic_plan_id = _ensure_automatic_checklist()
-    forecast_start, forecast_end = _financial_week()
-    cash_report = weekly_cash_flow(
-        start_date=forecast_start, end_date=forecast_end, forecast_weeks=13
-    )
+    with database.connect() as db:
+        forecast = build_pay_period_forecast(db)
+    automatic_plan_id = _ensure_automatic_checklist(forecast)
+    lowest_cash = min(period["projected_ending_cash_cents"] for period in forecast["periods"])
     today = date.today()
     next_90 = today + timedelta(days=90)
     next_30 = today + timedelta(days=30)
@@ -306,10 +295,10 @@ def dashboard_summary():
     return {
         "today": today.isoformat(),
         "active_household_members": people_count,
-        "safe_to_spend_cents": cash_report["free_to_spend_cents"],
-        "projected_cash_shortfall_cents": cash_report["projected_shortfall_cents"],
-        "lowest_projected_cash_cents": cash_report["lowest_projected_cash_cents"],
-        "forecast_weeks": cash_report["forecast_weeks"],
+        "safe_to_spend_cents": forecast["max_spendable_cents"],
+        "projected_cash_shortfall_cents": max(0, -lowest_cash),
+        "lowest_projected_cash_cents": lowest_cash,
+        "forecast_weeks": 13,
         "next_paydays": paydays[:6],
         "upcoming_bills": bills[:8],
         "upcoming_debts": debts[:8],
@@ -343,6 +332,7 @@ def list_checklist_items():
 @router.patch("/api/plan-items/{item_id}", response_model=ChecklistItemOut)
 def update_checklist_item(item_id: int, body: ChecklistItemUpdate):
     updates = body.model_dump(exclude_unset=True)
+    confirmed = updates.pop("confirm_reserved_bill_impact", False)
     if not updates:
         raise HTTPException(status_code=422, detail="no fields to update")
     if "actual_date" in updates and updates["actual_date"] is not None:
@@ -354,6 +344,7 @@ def update_checklist_item(item_id: int, body: ChecklistItemUpdate):
         raise HTTPException(status_code=422, detail="unsupported field")
     try:
         with database.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
                 """SELECT pi.*, pp.period_start, pp.period_end
                    FROM plan_items pi JOIN payday_plans pp ON pp.id = pi.plan_id
@@ -362,70 +353,62 @@ def update_checklist_item(item_id: int, body: ChecklistItemUpdate):
             if existing is None:
                 raise HTTPException(status_code=404, detail="Checklist item not found")
 
-            # Savings entries are real contributions, not just checklist notes.
-            # Create/update a transaction and a recorded allocation so the goal
-            # balance and weekly carryover history remain consistent on refresh.
-            if existing["category"] == "savings" and existing["savings_goal_id"] is not None and "actual_amount_cents" in updates:
-                new_amount = updates["actual_amount_cents"]
-                old_amount = existing["actual_amount_cents"] or 0
-                goal_id = existing["savings_goal_id"]
+            goal_id = existing["savings_goal_id"]
+            if existing["category"] == "savings" and goal_id is not None and (
+                "actual_amount_cents" in updates or "actual_date" in updates
+            ):
                 transaction_id = existing["actual_transaction_id"]
-                transaction_date = updates.get("actual_date") or existing["actual_date"] or date.today().isoformat()
-                if new_amount is None or new_amount == 0:
-                    if transaction_id:
-                        db.execute("DELETE FROM surplus_allocations WHERE transaction_id = ?", (transaction_id,))
-                        db.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
-                    if old_amount:
-                        db.execute(
-                            "UPDATE savings_goals SET current_balance_cents = MAX(0, current_balance_cents - ?) WHERE id = ?",
-                            (old_amount, goal_id),
-                        )
-                    transaction_id = None
-                    updates["actual_transaction_id"] = None
-                    updates["actual_date"] = None if new_amount is None else transaction_date
-                else:
-                    goal = db.execute(
-                        "SELECT name FROM savings_goals WHERE id = ?", (goal_id,)
-                    ).fetchone()
+                old_transaction = db.execute(
+                    """SELECT notes, transaction_date, transaction_type, amount_cents
+                       FROM transactions WHERE id = ?""", (transaction_id,),
+                ).fetchone()
+                new_amount = updates.get("actual_amount_cents", existing["actual_amount_cents"])
+                today = date.today().isoformat()
+                transaction_date = updates.get("actual_date") or existing["actual_date"] or today
+                if new_amount and transaction_date > today:
+                    raise HTTPException(status_code=422, detail="Actual savings contributions cannot be dated in the future.")
+                before = build_pay_period_forecast(db) if new_amount and not confirmed else None
+                if old_transaction:
+                    adjust_savings_contribution(
+                        db, old_transaction["notes"], old_transaction["transaction_date"],
+                        old_transaction["transaction_type"], old_transaction["amount_cents"], -1,
+                    )
+                if new_amount:
+                    goal = db.execute("SELECT name FROM savings_goals WHERE id = ?", (goal_id,)).fetchone()
                     if goal is None:
                         raise HTTPException(status_code=422, detail="Linked savings goal no longer exists")
-                    if transaction_id:
+                    notes = f"cashflow_savings_goal_id={goal_id};"
+                    description = f"Savings contribution — {goal['name']}"
+                    if old_transaction:
                         db.execute(
-                            """UPDATE transactions SET transaction_date = ?, category = 'savings contribution',
-                               transaction_type = 'expense', description = ?, amount_cents = ?
-                               WHERE id = ?""",
-                            (transaction_date, "Contribution to " + goal["name"], new_amount, transaction_id),
-                        )
-                        db.execute(
-                            """UPDATE surplus_allocations SET allocation_date = ?, amount_cents = ?,
-                               actual_amount_cents = ?, status = 'recorded' WHERE transaction_id = ?""",
-                            (transaction_date, max(new_amount, existing["requested_cents"], 1), new_amount, transaction_id),
+                            """UPDATE transactions SET transaction_date = ?, description = ?, amount_cents = ?,
+                                      transaction_type = 'expense', notes = ? WHERE id = ?""",
+                            (transaction_date, description, -new_amount, notes, transaction_id),
                         )
                     else:
-                        cursor = db.execute(
+                        db.execute(
+                            "INSERT OR IGNORE INTO categories (name, transaction_type) VALUES ('savings', 'expense')"
+                        )
+                        transaction_id = db.execute(
                             """INSERT INTO transactions
                                (transaction_date, category, transaction_type, description, amount_cents, notes)
-                               VALUES (?, 'savings contribution', 'expense', ?, ?, ?)""",
-                            (transaction_date, "Contribution to " + goal["name"], new_amount,
-                             "Recorded from automatic weekly checklist item #" + str(item_id)),
-                        )
-                        transaction_id = cursor.lastrowid
-                        db.execute(
-                            """INSERT INTO surplus_allocations
-                               (allocation_date, allocation_type, amount_cents, savings_goal_id,
-                                description, status, actual_amount_cents, transaction_id)
-                               VALUES (?, 'savings', ?, ?, ?, 'recorded', ?, ?)""",
-                            (transaction_date, max(new_amount, existing["requested_cents"], 1),
-                             goal_id, "Checklist savings contribution", new_amount, transaction_id),
-                        )
-                    delta = new_amount - old_amount
-                    if delta:
-                        db.execute(
-                            "UPDATE savings_goals SET current_balance_cents = MAX(0, current_balance_cents + ?) WHERE id = ?",
-                            (delta, goal_id),
-                        )
-                    updates["actual_transaction_id"] = transaction_id
-                    updates["actual_date"] = transaction_date
+                               VALUES (?, 'savings', 'expense', ?, ?, ?)""",
+                            (transaction_date, description, -new_amount, notes),
+                        ).lastrowid
+                    adjust_savings_contribution(db, notes, transaction_date, "expense", -new_amount, 1)
+                elif old_transaction:
+                    db.execute("DELETE FROM surplus_allocations WHERE transaction_id = ?", (transaction_id,))
+                    db.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
+                refresh_last_savings_contribution_date(db, goal_id)
+                if before is not None:
+                    impact = forecast_edit_impact(before, build_pay_period_forecast(db))
+                    if impact["requires_confirmation"]:
+                        raise HTTPException(status_code=409, detail={
+                            "message": "This savings contribution would leave less cash for the forecast.",
+                            **impact,
+                        })
+                updates["actual_transaction_id"] = transaction_id if new_amount else None
+                updates["actual_date"] = transaction_date if new_amount else None
 
             assignments = ", ".join(f"{key} = ?" for key in updates)
             db.execute(f"UPDATE plan_items SET {assignments} WHERE id = ?", (*updates.values(), item_id))
@@ -459,7 +442,7 @@ label{display:block;font-size:.9rem;font-weight:650;margin-bottom:5px}input,sele
 button{border:0;border-radius:8px;padding:10px 12px;background:#0e7490;color:white;font-weight:700;cursor:pointer}
 button:disabled{opacity:.55}.status{padding:12px;border-radius:9px;background:#e0f2fe;color:#075985}.error{background:#fee2e2;color:#991b1b}.status[hidden]{display:none}
 </style></head><body><main><a href="/">← Dashboard</a><h1>Payday Checklist</h1>
-<p class="muted">This checklist is generated automatically from your current financial week, saved schedules, savings goals, and safe cash-flow forecast. Record what you actually did; this never sends a payment. For paycheck and bill reconciliation, also record the transaction.</p>
+<p class="muted">This checklist is generated automatically from the pay-period forecast, with bills and debt payments filtered to this financial week. Record what you actually did; this never sends a payment. For paycheck and bill reconciliation, also record the transaction.</p>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <section class="card"><div id="items">Loading checklist…</div><nav id="checklist-pagination" aria-label="Checklist pages" class="controls"></nav></section></main>
 <script>
@@ -467,7 +450,7 @@ const box=document.getElementById("status");
 function message(text,error=false){box.textContent=text;box.classList.toggle("error",error);box.hidden=false;}
 function dollars(cents){return new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(cents/100);}
 function cents(value){if(value==="")return null;const n=Number(value);if(!Number.isFinite(n)||n<0)throw Error("Actual amount must be non-negative.");return Math.round((n+Number.EPSILON)*100);}
-async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:"Please check your entries.");return d;}
+async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok){const e=Error(typeof d.detail==="string"?d.detail:(d.detail?.message||"Please check your entries."));e.status=r.status;e.detail=d.detail;throw e;}return d;}
 function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=txt;return n;}
 const PAGE_SIZE=10;let checklistItems=[];let checklistPage=1;
 function renderChecklistPage(){const root=document.getElementById("items");const nav=document.getElementById("checklist-pagination");root.replaceChildren();nav.replaceChildren();if(!checklistItems.length){root.appendChild(el("p","muted","Nothing needs attention right now for this financial week."));return;}
@@ -477,7 +460,7 @@ card.appendChild(el("div","detail",item.category+" · plan "+item.plan_period_st
 const controls=el("div","controls","");const statusWrap=el("div","","");const statusLabel=el("label","","Status");const status=document.createElement("select");statusLabel.appendChild(status);for(const value of ["pending","completed","skipped","attention"]){const option=document.createElement("option");option.value=value;option.textContent=value[0].toUpperCase()+value.slice(1);status.appendChild(option);}status.value=item.status;statusWrap.appendChild(statusLabel);controls.appendChild(statusWrap);
 const amountWrap=el("div","","");const amountLabel=el("label","","Actual amount ($)");const amount=document.createElement("input");amount.type="number";amount.min="0";amount.step="0.01";amount.placeholder="Optional";amount.value=item.actual_amount_cents===null?"":(item.actual_amount_cents/100).toFixed(2);amountLabel.appendChild(amount);amountWrap.appendChild(amountLabel);controls.appendChild(amountWrap);
 const dateWrap=el("div","","");const dateLabel=el("label","","Actual date");const actualDate=document.createElement("input");actualDate.type="date";actualDate.value=item.actual_date||"";dateLabel.appendChild(actualDate);dateWrap.appendChild(dateLabel);controls.appendChild(dateWrap);
-const save=el("button","","Save action");save.type="button";save.addEventListener("click",async()=>{save.disabled=true;try{const actual=cents(amount.value);await api("/api/plan-items/"+item.id,{method:"PATCH",body:JSON.stringify({status:status.value,actual_amount_cents:actual,actual_date:actualDate.value||null})});await refresh();message("Checklist action saved.");}catch(e){message(e.message,true);save.disabled=false;}});controls.appendChild(save);card.appendChild(controls);root.appendChild(card);}
+const save=el("button","","Save action");save.type="button";save.addEventListener("click",async()=>{save.disabled=true;try{const actual=cents(amount.value);const payload={status:status.value,actual_amount_cents:actual,actual_date:actualDate.value||null};const send=()=>api("/api/plan-items/"+item.id,{method:"PATCH",body:JSON.stringify(payload)});try{await send();}catch(e){if(e.status!==409||!e.detail?.underfunded_bills)throw e;const bills=e.detail.underfunded_bills.map(b=>b.name+" due "+b.due_date+": "+dollars(b.unfunded_cents)+" short");if(!confirm([e.message,...bills,"Record the contribution anyway?"].join("\\n"))){save.disabled=false;return;}payload.confirm_reserved_bill_impact=true;await send();}await refresh();message("Checklist action saved.");}catch(e){message(e.message,true);save.disabled=false;}});controls.appendChild(save);card.appendChild(controls);root.appendChild(card);}
 const previous=el("button","","Previous");previous.type="button";previous.disabled=checklistPage===1;previous.addEventListener("click",()=>{checklistPage--;renderChecklistPage();});nav.appendChild(previous);
 nav.appendChild(el("span","detail","Page "+checklistPage+" of "+pageCount+" · "+checklistItems.length+" actions"));
 const next=el("button","","Next");next.type="button";next.disabled=checklistPage===pageCount;next.addEventListener("click",()=>{checklistPage++;renderChecklistPage();});nav.appendChild(next);}

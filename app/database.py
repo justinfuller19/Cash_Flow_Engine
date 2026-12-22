@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "cashflow.db"
 
 #: Current schema version. Bump when adding a migration to _apply_migrations().
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 
 def base_database_path() -> Path:
@@ -778,4 +778,41 @@ def _apply_migrations(db: sqlite3.Connection) -> None:
                WHERE linked_obligation_type IN ('income', 'bill')
                  AND linked_obligation_id IS NOT NULL
                  AND notes = 'Automatically posted to the internal ledger; edit or delete to correct.'"""
+        )
+
+    if version < 29:
+        # Old checklist contributions already increased the savings goal's
+        # balance. Correct only the ledger sign and the reconciliation marker.
+        db.execute(
+            """UPDATE transactions
+               SET amount_cents = -ABS(amount_cents),
+                   notes = 'cashflow_savings_goal_id=' || (
+                       SELECT pi.savings_goal_id FROM plan_items pi
+                       WHERE pi.actual_transaction_id = transactions.id
+                         AND pi.category = 'savings' AND pi.savings_goal_id IS NOT NULL
+                       ORDER BY pi.id LIMIT 1
+                   ) || ';'
+               WHERE transaction_type = 'expense'
+                 AND notes LIKE 'Recorded from automatic weekly checklist item #%'
+                 AND EXISTS (
+                     SELECT 1 FROM plan_items pi WHERE pi.actual_transaction_id = transactions.id
+                       AND pi.category = 'savings' AND pi.savings_goal_id IS NOT NULL
+                       AND notes = 'Recorded from automatic weekly checklist item #' || pi.id
+                 )"""
+        )
+        db.execute(
+            """UPDATE savings_goals SET last_contribution_date = (
+                   SELECT MAX(t.transaction_date) FROM transactions t
+                   WHERE t.notes LIKE 'cashflow_savings_goal_id=' || savings_goals.id || ';%'
+                     AND t.transaction_type = 'expense' AND t.amount_cents < 0
+                     AND t.transaction_date <= ?
+               )
+               WHERE EXISTS (
+                   SELECT 1 FROM plan_items pi JOIN transactions t ON t.id = pi.actual_transaction_id
+                   WHERE pi.category = 'savings' AND pi.savings_goal_id = savings_goals.id
+                     AND t.notes = 'cashflow_savings_goal_id=' || savings_goals.id || ';'
+                     AND t.transaction_type = 'expense' AND t.amount_cents < 0
+                     AND t.transaction_date <= ?
+               )""",
+            (date.today().isoformat(), date.today().isoformat()),
         )

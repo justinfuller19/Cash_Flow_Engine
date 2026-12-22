@@ -9,8 +9,9 @@ from fastapi.responses import HTMLResponse
 from . import database
 from .transaction_schemas import TransactionCreate, TransactionOut, TransactionUpdate
 from .forecast import occurrences_between
-from .pay_period_forecast import transaction_bill_reservation_impact_from_forecast
+from .pay_period_forecast import forecast_edit_impact, transaction_bill_reservation_impact_from_forecast
 from .pay_period_service import build_pay_period_forecast
+from .savings import adjust_savings_contribution, refresh_last_savings_contribution_date
 
 router = APIRouter()
 
@@ -500,44 +501,6 @@ def _adjust_linked_debt_balance(db, link_type: str | None, link_id: int | None,
     )
 
 
-def _savings_goal_id_from_notes(notes: str | None) -> int | None:
-    prefix = "cashflow_savings_goal_id="
-    for part in (notes or "").split(";"):
-        if part.startswith(prefix):
-            try:
-                return int(part[len(prefix):])
-            except ValueError:
-                return None
-    return None
-
-
-def _adjust_savings_contribution(db, notes: str | None, transaction_date: str,
-                                 transaction_type: str, amount_cents: int, direction: int) -> int | None:
-    goal_id = _savings_goal_id_from_notes(notes)
-    if goal_id is None or transaction_type != "expense":
-        return goal_id
-    if date.fromisoformat(transaction_date) <= date.today():
-        db.execute(
-            "UPDATE savings_goals SET current_balance_cents = MAX(0, current_balance_cents + ?) WHERE id = ?",
-            (abs(amount_cents) * direction, goal_id),
-        )
-    return goal_id
-
-
-def _refresh_last_savings_contribution_date(db, goal_id: int) -> None:
-    latest = db.execute(
-        """SELECT MAX(transaction_date) FROM transactions
-           WHERE transaction_type = 'expense' AND amount_cents < 0
-             AND transaction_date <= ?
-             AND notes LIKE ?""",
-        (date.today().isoformat(), f"%cashflow_savings_goal_id={goal_id};%"),
-    ).fetchone()[0]
-    db.execute(
-        "UPDATE savings_goals SET last_contribution_date = ? WHERE id = ?",
-        (latest, goal_id),
-    )
-
-
 def _validate_category(db, category: str, transaction_type: str) -> None:
     exists = db.execute(
         "SELECT id FROM categories WHERE lower(name) = lower(?) AND transaction_type = ?",
@@ -658,6 +621,7 @@ def create_transaction(body: TransactionCreate):
 @router.patch("/api/transactions/{transaction_id}", response_model=TransactionOut)
 def update_transaction(transaction_id: int, body: TransactionUpdate):
     updates = _clean(body.model_dump(exclude_unset=True))
+    confirmed = updates.pop("confirm_reserved_bill_impact", False)
     if not updates:
         raise HTTPException(status_code=422, detail="no fields to update")
     allowed = {"transaction_date", "category", "transaction_type", "linked_obligation_type", "linked_obligation_id", "description", "amount_cents", "account_name", "notes"}
@@ -665,6 +629,7 @@ def update_transaction(transaction_id: int, body: TransactionUpdate):
         raise HTTPException(status_code=422, detail="unsupported field")
     try:
         with database.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             current = db.execute(
                 "SELECT id, transaction_date, category, transaction_type, linked_obligation_type, linked_obligation_id, amount_cents, notes, debt_balance_applied "
                 "FROM transactions WHERE id = ?",
@@ -672,12 +637,20 @@ def update_transaction(transaction_id: int, body: TransactionUpdate):
             ).fetchone()
             if current is None:
                 raise HTTPException(status_code=404, detail="Transaction not found")
+            needs_check = (
+                not confirmed
+                and updates.get("transaction_type", current["transaction_type"]) == "expense"
+                and any(key in updates and updates[key] != current[key] for key in
+                        ("amount_cents", "transaction_type", "linked_obligation_type", "linked_obligation_id",
+                         "transaction_date", "notes"))
+            )
+            before = build_pay_period_forecast(db) if needs_check else None
             if current["debt_balance_applied"]:
                 _adjust_linked_debt_balance(
                     db, current["linked_obligation_type"], current["linked_obligation_id"],
                     current["transaction_type"], current["amount_cents"], -1,
                 )
-            old_savings_goal_id = _adjust_savings_contribution(
+            old_savings_goal_id = adjust_savings_contribution(
                 db, current["notes"], current["transaction_date"],
                 current["transaction_type"], current["amount_cents"], -1,
             )
@@ -714,11 +687,23 @@ def update_transaction(transaction_id: int, body: TransactionUpdate):
                 (debt_balance_applied, transaction_id),
             )
             updated_notes = updates.get("notes", current["notes"])
-            new_savings_goal_id = _adjust_savings_contribution(
+            new_savings_goal_id = adjust_savings_contribution(
                 db, updated_notes, updated_date, transaction_type, updated_amount, 1,
             )
             for goal_id in {old_savings_goal_id, new_savings_goal_id} - {None}:
-                _refresh_last_savings_contribution_date(db, goal_id)
+                refresh_last_savings_contribution_date(db, goal_id)
+            if before is not None:
+                impact = forecast_edit_impact(before, build_pay_period_forecast(db))
+                if impact["requires_confirmation"]:
+                    raise HTTPException(status_code=409, detail={
+                        "message": "This edit would leave less cash for the forecast. Confirm to save it anyway.",
+                        **impact,
+                    })
+            db.execute(
+                """UPDATE plan_items SET actual_amount_cents = ?, actual_date = ?
+                   WHERE actual_transaction_id = ?""",
+                (abs(updated_amount), updated_date, transaction_id),
+            )
             # A dismissed suggestion may be reconsidered only after transaction
             # data changes; confirmed links remain immutable review history.
             db.execute(
@@ -757,13 +742,17 @@ def delete_transaction(transaction_id: int):
                 db, current["linked_obligation_type"], current["linked_obligation_id"],
                 current["transaction_type"], current["amount_cents"], -1,
             )
-        savings_goal_id = _adjust_savings_contribution(
+        savings_goal_id = adjust_savings_contribution(
             db, current["notes"], current["transaction_date"],
             current["transaction_type"], current["amount_cents"], -1,
         )
+        db.execute(
+            "UPDATE plan_items SET actual_amount_cents = NULL, actual_date = NULL WHERE actual_transaction_id = ?",
+            (transaction_id,),
+        )
         db.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
         if savings_goal_id is not None:
-            _refresh_last_savings_contribution_date(db, savings_goal_id)
+            refresh_last_savings_contribution_date(db, savings_goal_id)
     return {"deleted": True, "id": transaction_id}
 
 
@@ -805,17 +794,29 @@ function message(text,error=false){box.textContent=text;box.classList.toggle("er
 function dollars(cents){const sign=cents<0?"−":"";return sign+new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(Math.abs(cents)/100);}
 function cents(value){const n=Number(value);if(!Number.isFinite(n)||n<=0)throw Error("Enter an amount greater than zero.");return Math.round((n+Number.EPSILON)*100);}
 async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok){const error=new Error(typeof d.detail==="string"?d.detail:(d.detail?.message||"Please check your entries."));error.status=r.status;error.data=d.detail;throw error;}return d;}
+async function saveTransaction(url,method,payload){
+ const send=()=>api(url,{method,body:JSON.stringify(payload)});
+ try{await send();return true;}catch(err){
+  if(err.status!==409||!err.data?.underfunded_bills)throw err;
+  const bills=err.data.underfunded_bills.map(b=>b.name+" due "+b.due_date+": "+dollars(b.unfunded_cents)+" short");
+  const excess=Number(err.data.exceeds_max_spendable_cents||0);
+  const warning=[err.message,...bills,...(excess?[dollars(excess)+" additional cash shortfall."]:[])].join("\\n");
+  if(!confirm(warning+"\\n\\nSave the transaction anyway?")){message("Transaction left as it was.");return false;}
+  payload.confirm_reserved_bill_impact=true;
+  await send();return true;
+ }
+}
 function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=txt;return n;}
 async function refreshDebtSuggestions(){const root=document.getElementById("debt-suggestions");root.replaceChildren();const rows=await api("/api/debt-payment-suggestions");if(!rows.length){root.appendChild(el("li","muted","No possible debt-payment matches need review."));return;}
 for(const row of rows){const li=el("li","");li.appendChild(el("div","title",row.description+" · "+dollars(row.amount_cents)+" → "+row.debt_name));li.appendChild(el("div","detail","Transaction "+row.transaction_date+" · suggested due date "+row.due_date+" · "+(row.confidence==="high"?"Description/account name match":"Needs careful review")));li.appendChild(el("div","detail",row.reason));const confirm=el("button","", "Confirm match");confirm.type="button";confirm.addEventListener("click",async()=>{confirm.disabled=true;try{await api("/api/debt-payment-suggestions/"+row.id+"/confirm",{method:"POST"});await refresh();message("Transaction linked to "+row.debt_name+".");}catch(e){message(e.message,true);confirm.disabled=false;}});li.appendChild(confirm);const dismiss=el("button","edit","Dismiss");dismiss.type="button";dismiss.style.marginLeft="8px";dismiss.addEventListener("click",async()=>{dismiss.disabled=true;try{await api("/api/debt-payment-suggestions/"+row.id+"/dismiss",{method:"POST"});await refreshDebtSuggestions();message("Suggestion dismissed. It will not reappear unless transaction data changes.");}catch(e){message(e.message,true);dismiss.disabled=false;}});li.appendChild(dismiss);root.appendChild(li);}}
 async function refresh(){await refreshDebtSuggestions();const rows=await api("/api/transactions");const list=document.getElementById("transactions");list.replaceChildren();if(!rows.length){list.appendChild(el("li","muted","No transactions recorded yet."));return;}
 for(const row of rows){const li=el("li","");li.appendChild(el("div","title",row.description+" · "+dollars(row.amount_cents)));li.appendChild(el("div","detail",row.transaction_date+" · "+row.transaction_type+" · "+row.category+(row.linked_obligation_type?" · linked "+row.linked_obligation_type+" #"+row.linked_obligation_id:"")+(row.account_name?" · "+row.account_name:"")+(row.notes?" · "+row.notes:"")));
-const edit=el("button","edit","Edit");edit.type="button";edit.addEventListener("click",async()=>{const description=prompt("Description:",row.description);if(description===null)return;const transactionType=prompt("Type (income, expense, transfer):",row.transaction_type);if(transactionType===null)return;const category=prompt("Category:",row.category);if(category===null)return;const link=prompt("Scheduled item link (blank, or income:ID, bill:ID, debt:ID):",row.linked_obligation_type?row.linked_obligation_type+":"+row.linked_obligation_id:"");if(link===null)return;const amount=prompt("Amount in dollars (use a positive amount; type controls classification):",Math.abs(row.amount_cents/100).toFixed(2));if(amount===null)return;const txDate=prompt("Date YYYY-MM-DD:",row.transaction_date);if(txDate===null)return;const account=prompt("Account (blank to clear):",row.account_name||"");if(account===null)return;const notes=prompt("Notes (blank to clear):",row.notes||"");if(notes===null)return;try{const n=Number(amount);if(!Number.isFinite(n))throw Error("Enter a valid amount.");if(!["income","expense","transfer"].includes(transactionType))throw Error("Type must be income, expense, or transfer.");const linkParts=link.trim()?link.trim().split(":"):[];if(linkParts.length&&(linkParts.length!==2||!["income","bill","debt"].includes(linkParts[0])||!Number.isInteger(Number(linkParts[1]))||Number(linkParts[1])<1))throw Error("Link must be blank or use income:ID, bill:ID, or debt:ID.");await api("/api/transactions/"+row.id,{method:"PATCH",body:JSON.stringify({description,category,transaction_type:transactionType,linked_obligation_type:linkParts[0]||null,linked_obligation_id:linkParts.length?Number(linkParts[1]):null,amount_cents:Math.round(n*100)*(transactionType==="expense"?-1:1),transaction_date:txDate,account_name:account||null,notes:notes||null})});await refresh();message("Transaction updated.");}catch(e){message(e.message,true);}});li.appendChild(edit);
+const edit=el("button","edit","Edit");edit.type="button";edit.addEventListener("click",async()=>{const description=prompt("Description:",row.description);if(description===null)return;const transactionType=prompt("Type (income, expense, transfer):",row.transaction_type);if(transactionType===null)return;const category=prompt("Category:",row.category);if(category===null)return;const link=prompt("Scheduled item link (blank, or income:ID, bill:ID, debt:ID):",row.linked_obligation_type?row.linked_obligation_type+":"+row.linked_obligation_id:"");if(link===null)return;const amount=prompt("Amount in dollars (use a positive amount; type controls classification):",Math.abs(row.amount_cents/100).toFixed(2));if(amount===null)return;const txDate=prompt("Date YYYY-MM-DD:",row.transaction_date);if(txDate===null)return;const account=prompt("Account (blank to clear):",row.account_name||"");if(account===null)return;const notes=prompt("Notes (blank to clear):",row.notes||"");if(notes===null)return;try{const n=Number(amount);if(!Number.isFinite(n))throw Error("Enter a valid amount.");if(!["income","expense","transfer"].includes(transactionType))throw Error("Type must be income, expense, or transfer.");const linkParts=link.trim()?link.trim().split(":"):[];if(linkParts.length&&(linkParts.length!==2||!["income","bill","debt"].includes(linkParts[0])||!Number.isInteger(Number(linkParts[1]))||Number(linkParts[1])<1))throw Error("Link must be blank or use income:ID, bill:ID, or debt:ID.");if(!await saveTransaction("/api/transactions/"+row.id,"PATCH",{description,category,transaction_type:transactionType,linked_obligation_type:linkParts[0]||null,linked_obligation_id:linkParts.length?Number(linkParts[1]):null,amount_cents:Math.round(n*100)*(transactionType==="expense"?-1:1),transaction_date:txDate,account_name:account||null,notes:notes||null}))return;await refresh();message("Transaction updated.");}catch(e){message(e.message,true);}});li.appendChild(edit);
 const remove=el("button","edit","Delete");remove.type="button";remove.addEventListener("click",async()=>{if(!confirm("Permanently delete transaction "+row.description+"?"))return;remove.disabled=true;try{await api("/api/transactions/"+row.id,{method:"DELETE"});await refresh();message("Transaction deleted.");}catch(e){message(e.message,true);remove.disabled=false;}});li.appendChild(remove);list.appendChild(li);}}
 async function loadCategories(){const type=document.getElementById("tx-type").value;const categories=await api("/api/categories?transaction_type="+encodeURIComponent(type));const select=document.getElementById("tx-category");select.replaceChildren();for(const category of categories){const option=document.createElement("option");option.value=category.name;option.textContent=category.name.split(" ").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(" ");select.appendChild(option);}if(!categories.length)select.appendChild(new Option("Add a category first",""));await loadScheduledItems(type);}
 async function loadScheduledItems(type){const select=document.getElementById("tx-linked");select.replaceChildren();select.appendChild(new Option("Not linked",""));if(type==="income"){const rows=await api("/api/income-sources");for(const row of rows.filter(x=>x.active)){select.appendChild(new Option("Income: "+row.name,"income:"+row.id));}}else if(type==="expense"){const [bills,debts]=await Promise.all([api("/api/bills"),api("/api/debts")]);for(const row of bills.filter(x=>x.active))select.appendChild(new Option("Bill: "+row.name,"bill:"+row.id));for(const row of debts.filter(x=>x.active))select.appendChild(new Option("Debt: "+row.name,"debt:"+row.id));}}
 document.getElementById("tx-type").addEventListener("change",()=>loadCategories().catch(e=>message(e.message,true)));
-document.getElementById("transaction-form").addEventListener("submit",async(e)=>{e.preventDefault();const f=e.currentTarget;const b=f.querySelector("button");b.disabled=true;try{let amount=cents(f.elements.amount.value);const transactionType=f.elements.transaction_type.value;if(transactionType==="expense")amount=-amount;const linkValue=f.elements.linked_obligation.value;const linkParts=linkValue?linkValue.split(":"):[];const payload={transaction_date:f.elements.transaction_date.value,transaction_type:transactionType,category:f.elements.category.value,linked_obligation_type:linkParts[0]||null,linked_obligation_id:linkParts.length?Number(linkParts[1]):null,description:f.elements.description.value.trim(),amount_cents:amount,account_name:f.elements.account_name.value.trim()||null,notes:f.elements.notes.value.trim()||null};try{await api("/api/transactions",{method:"POST",body:JSON.stringify(payload)});}catch(err){if(err.status!==409||!err.data||!err.data.underfunded_bills)throw err;const affected=err.data.underfunded_bills.map(x=>x.name+" due "+x.due_date+": "+dollars(x.unfunded_cents)+" short").join("\n");const excess=Number(err.data.exceeds_max_spendable_cents||0);const warning=excess>0?"This transaction exceeds max spendable by "+dollars(excess)+".\n\n":"";const billWarning=affected||"No specific bill due-date shortfall was identified.";if(!confirm(warning+"This transaction would leave scheduled bills underfunded:\n\n"+billWarning+"\n\nRecord the transaction anyway?")){message("Transaction not saved. No bills were changed.");return;}payload.confirm_reserved_bill_impact=true;await api("/api/transactions",{method:"POST",body:JSON.stringify(payload)});}f.reset();f.elements.transaction_date.value=new Date().toISOString().slice(0,10);await loadCategories();await refresh();message("Transaction saved.");}catch(err){message(err.message,true);}finally{b.disabled=false;}});
+document.getElementById("transaction-form").addEventListener("submit",async(e)=>{e.preventDefault();const f=e.currentTarget;const b=f.querySelector("button");b.disabled=true;try{let amount=cents(f.elements.amount.value);const transactionType=f.elements.transaction_type.value;if(transactionType==="expense")amount=-amount;const linkValue=f.elements.linked_obligation.value;const linkParts=linkValue?linkValue.split(":"):[];const payload={transaction_date:f.elements.transaction_date.value,transaction_type:transactionType,category:f.elements.category.value,linked_obligation_type:linkParts[0]||null,linked_obligation_id:linkParts.length?Number(linkParts[1]):null,description:f.elements.description.value.trim(),amount_cents:amount,account_name:f.elements.account_name.value.trim()||null,notes:f.elements.notes.value.trim()||null};if(!await saveTransaction("/api/transactions","POST",payload))return;f.reset();f.elements.transaction_date.value=new Date().toISOString().slice(0,10);await loadCategories();await refresh();message("Transaction saved.");}catch(err){message(err.message,true);}finally{b.disabled=false;}});
 document.getElementById("tx-date").value=new Date().toISOString().slice(0,10);
 refresh().catch(e=>message("Could not load transactions: "+e.message,true));
 </script></body></html>"""
