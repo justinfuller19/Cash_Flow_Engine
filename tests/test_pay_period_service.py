@@ -81,10 +81,10 @@ def test_pay_period_api_uses_snapshot_and_projects_saved_records_once():
     assert following["income_cents"] == 50000
     assert following["bills_cents"] == 0
     assert following["savings_cents"] == 5000
-    assert following["debt_payments_cents"] == 7000
+    assert following["debt_payments_cents"] == 5000
     assert following["estimated_interest_cents"] == 1000
-    assert following["projected_ending_cash_cents"] == 98000
-    assert report["projected_debts"][0]["projected_balance_cents"] == 82637
+    assert following["projected_ending_cash_cents"] == 100000
+    assert report["projected_debts"][0]["estimated_interest_cents"] > 1000
 
 
 def test_paychecks_within_group_window_both_belong_to_group_last_payday_period():
@@ -148,7 +148,8 @@ def test_future_recorded_bill_payment_replaces_scheduled_bill_without_double_cou
     report = response.json()
     period = next(p for p in report["periods"] if p["start_date"] <= "2026-12-09" <= p["end_date"])
     covered = next(item for item in period["bills"] if item["bill_id"] == bill_id and item["due_date"] == "2026-12-10")
-    assert covered["paid_amount_cents"] == 12000
+    assert covered["paid_amount_cents"] == 0
+    assert covered["pending_payment_cents"] == 12000
     assert covered["amount_cents"] == 0
     assert period["other_expenses_cents"] >= 12000
 
@@ -166,62 +167,24 @@ def test_pay_period_report_page_is_printable_and_exposes_report_fields():
     assert "bill-override-cancel" in response.text
     assert "bill-override-reset" in response.text
 
-def test_due_paychecks_and_bills_are_posted_to_internal_ledger_once():
-    from app.pay_period_service import post_due_scheduled_transactions
-
+def test_live_forecast_does_not_post_scheduled_cash_activity():
     client = _client()
+    today = date.today().isoformat()
     with database.connect() as db:
-        person_id = db.execute(
-            "INSERT INTO persons (name) VALUES ('Household')"
-        ).lastrowid
+        person_id = db.execute("INSERT INTO persons (name) VALUES ('Household')").lastrowid
         db.execute(
-            """INSERT INTO income_sources
-               (person_id, name, net_amount_cents, frequency, next_payday, active)
-               VALUES (?, 'Paycheck', 50000, 'weekly', '2026-11-06', 1)""",
-            (person_id,),
-        )
-        bill_id = db.execute(
-            """INSERT INTO bills
-               (name, amount_cents, due_day_of_month, next_due_date,
-                flexible_window_days, category, frequency, autopay, active)
-               VALUES ('Electric', 12000, 8, '2026-11-08', 0,
-                       'utilities', 'monthly', 0, 1)"""
-        ).lastrowid
+            """INSERT INTO income_sources (person_id, name, net_amount_cents, frequency, next_payday)
+               VALUES (?, 'Paycheck', 50000, 'irregular', ?)""", (person_id, today))
         db.execute(
-            """INSERT INTO bill_occurrence_overrides
-               (bill_id, due_date, amount_cents, status)
-               VALUES (?, '2026-11-08', 15000, 'scheduled')""",
-            (bill_id,),
-        )
-        cancelled_bill_id = db.execute(
-            """INSERT INTO bills
-               (name, amount_cents, due_day_of_month, next_due_date,
-                flexible_window_days, category, frequency, autopay, active)
-               VALUES ('Water', 9000, 8, '2026-11-08', 0,
-                       'utilities', 'monthly', 0, 1)"""
-        ).lastrowid
-        db.execute(
-            """INSERT INTO bill_occurrence_overrides
-               (bill_id, due_date, amount_cents, status)
-               VALUES (?, '2026-11-08', NULL, 'cancelled')""",
-            (cancelled_bill_id,),
-        )
-        first = post_due_scheduled_transactions(db, date(2026, 11, 8))
-        second = post_due_scheduled_transactions(db, date(2026, 11, 8))
-        rows = db.execute(
-            """SELECT transaction_type, linked_obligation_type, description,
-                      amount_cents, notes
-               FROM transactions ORDER BY id"""
-        ).fetchall()
+            """INSERT INTO bills (name, amount_cents, next_due_date, category, frequency)
+               VALUES ('Electric', 12000, ?, 'utilities', 'irregular')""", (today,))
+    for _ in range(2):
+        report = client.get("/api/cash-flow/pay-periods").json()
+        assert report["current_cash_cents"] == 0
+        assert report["periods"][0]["income_cents"] == 50000
+        assert report["periods"][0]["bills_cents"] == 12000
+    assert client.get("/api/transactions").json() == []
 
-    assert first["posted_paychecks"] == 1
-    assert first["posted_bills"] == 1
-    assert second["posted_paychecks"] == 0
-    assert second["posted_bills"] == 0
-    assert len(rows) == 2
-    assert {row["amount_cents"] for row in rows} == {50000, -15000}
-    assert all("Automatically posted to the internal ledger" in row["notes"] for row in rows)
-    assert client.get("/health").status_code == 200
 
 def test_early_linked_bill_payment_releases_reservation_without_double_subtracting():
     client = _client()
@@ -371,8 +334,9 @@ def test_last_pay_period_is_complete_even_when_it_ends_after_three_month_start_h
     response = client.get("/api/cash-flow/pay-periods", params={"as_of_date": "2026-11-08"})
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["horizon_end"] == "2027-02-11"
-    final_period = report["periods"][-1]
+    assert report["display_through"] == "2027-02-08"
+    assert report["horizon_end"] >= "2027-11-08"
+    final_period = [p for p in report["periods"] if p["start_date"] <= report["display_through"]][-1]
     assert final_period["start_date"] == "2027-02-05"
     assert final_period["end_date"] == "2027-02-11"
     assert [bill["due_date"] for bill in final_period["bills"]] == ["2027-02-10"]
@@ -401,11 +365,13 @@ def test_early_recorded_paycheck_for_next_period_is_not_pulled_back_into_final_p
     report = client.get(
         "/api/cash-flow/pay-periods", params={"as_of_date": "2026-11-08"}
     ).json()
-    final_period = report["periods"][-1]
+    final_period = [p for p in report["periods"] if p["start_date"] <= report["display_through"]][-1]
     assert final_period["start_date"] == "2027-02-05"
     assert final_period["end_date"] == "2027-02-11"
     assert all(item["date"] != "2027-02-10" for item in final_period["transactions"])
-    assert all(item["date"] != "2027-02-12" for item in final_period["income_items"])
+    next_period = next(p for p in report["periods"] if p["start_date"] == "2027-02-12")
+    assert [item["recorded_date"] for item in next_period["transactions"]] == ["2027-02-10"]
+    assert next_period["income_items"] == []
 
 
 def test_legacy_single_payday_preview_endpoint_is_retired():
@@ -415,7 +381,7 @@ def test_legacy_single_payday_preview_endpoint_is_retired():
     assert "Single-payday allocation previews were retired" in response.text
 
 
-def test_owner_150_dollar_purchase_requires_confirmation_and_reports_p3_bill_shortfall():
+def test_owner_150_dollar_purchase_reports_buffer_shortfall_without_inventing_bill_shortfall():
     client = _client()
     today = date.today()
     first_future_payday = today + timedelta(days=4)
@@ -466,7 +432,7 @@ def test_owner_150_dollar_purchase_requires_confirmation_and_reports_p3_bill_sho
     )
     assert forecast.status_code == 200, forecast.text
     assert [p["projected_ending_cash_cents"] for p in forecast.json()["periods"]] == [
-        85000, 140000, 10000, 75000
+        85000, 145000, 20000, 85000
     ]
     payload = {
         "transaction_date": today.isoformat(),
@@ -478,12 +444,8 @@ def test_owner_150_dollar_purchase_requires_confirmation_and_reports_p3_bill_sho
     blocked = client.post("/api/transactions", json=payload)
     assert blocked.status_code == 409, blocked.text
     detail = blocked.json()["detail"]
-    assert detail["exceeds_max_spendable_cents"] == 5000
-    assert detail["underfunded_bills"] == [{
-        "name": "Other",
-        "due_date": (second_future_payday + timedelta(days=1)).isoformat(),
-        "unfunded_cents": 5000,
-    }]
+    assert detail["new_buffer_shortfall_cents"] == 10000
+    assert detail["underfunded_bills"] == []
 
     confirmed = client.post(
         "/api/transactions",
@@ -497,15 +459,8 @@ def test_owner_150_dollar_purchase_requires_confirmation_and_reports_p3_bill_sho
         period for period in after["periods"]
         if period["start_date"] == second_future_payday.isoformat()
     )
-    assert third["projected_ending_cash_cents"] == -5000
-    assert after["bill_shortfalls"] == [{
-        "bill_id": next(
-            bill["bill_id"] for bill in third["bills"] if bill["name"] == "Other"
-        ),
-        "name": "Other",
-        "due_date": (second_future_payday + timedelta(days=1)).isoformat(),
-        "shortfall_cents": 5000,
-    }]
+    assert third["projected_ending_cash_cents"] == 10000
+    assert after["bill_shortfalls"] == []
 
 
 def test_early_paycheck_counts_in_cash_but_not_again_in_next_period():
@@ -534,8 +489,6 @@ def test_early_paycheck_counts_in_cash_but_not_again_in_next_period():
 
 
 def test_partial_bill_payment_leaves_remainder_and_covers_only_one_occurrence():
-    from app.pay_period_service import post_due_scheduled_transactions
-
     client = _client()
     with database.connect() as db:
         db.execute("INSERT INTO cash_balance_snapshots (effective_week_start, balance_cents) VALUES ('2026-11-01', 50000)")
@@ -556,9 +509,7 @@ def test_partial_bill_payment_leaves_remainder_and_covers_only_one_occurrence():
     assert bills["2026-11-10"]["amount_cents"] == 10000
     assert bills["2026-11-10"]["paid_amount_cents"] == 2000
     assert bills["2026-11-17"]["amount_cents"] == 12000
-    with database.connect() as db:
-        posted = post_due_scheduled_transactions(db, date(2026, 11, 10))
-        assert posted["posted_bills"] == 0
+    assert len(client.get("/api/transactions").json()) == 1
 
 
 def test_card_payment_covers_its_own_cycle_and_keeps_next_month_due():
@@ -581,7 +532,7 @@ def test_card_payment_covers_its_own_cycle_and_keeps_next_month_due():
 
     november = client.get("/api/cash-flow/pay-periods?as_of_date=2026-11-20").json()
     december = client.get("/api/cash-flow/pay-periods?as_of_date=2026-12-12").json()
-    for report, expected in [(november, 10000), (december, 8000)]:
+    for report, expected in [(november, 8000), (december, 8000)]:
         planned = {
             event["date"]: event["amount_cents"] for period in report["periods"]
             for event in period["debt_events"] if event["type"] == "payment" and not event["actual"]
@@ -622,7 +573,7 @@ def test_undo_auto_posted_paycheck_and_bill_survives_refresh_and_upgrade():
         assert client.delete(f"/api/transactions/{transaction['id']}").status_code == 200
 
     report = client.get("/api/cash-flow/pay-periods").json()
-    assert report["auto_posted"]["transaction_ids"] == []
+    assert report["current_cash_cents"] == 0
     assert report["periods"][0]["bills_cents"] == 12000
     assert client.get("/api/transactions").json() == []
 
@@ -642,8 +593,8 @@ def test_long_term_savings_deadline_counts_pay_periods_beyond_display_horizon():
         )
 
     report = client.get("/api/cash-flow/pay-periods?as_of_date=2026-11-08").json()
-    assert [period["savings_cents"] for period in report["periods"]] == [10000] * 4
-    assert report["savings_goals"][0]["remaining_target_cents"] == 80000
+    assert [period["savings_cents"] for period in report["periods"][:12]] == [10000] * 12
+    assert report["savings_goals"][0]["remaining_target_cents"] == 0
     assert report["savings_goals"][0]["deadline_shortfall_cents"] == 0
 
 

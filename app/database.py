@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "cashflow.db"
 
 #: Current schema version. Bump when adding a migration to _apply_migrations().
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 
 def base_database_path() -> Path:
@@ -232,6 +232,7 @@ def initialize_database() -> None:
             CREATE INDEX IF NOT EXISTS idx_plan_items_plan ON plan_items(plan_id);
             """
         )
+        db.execute("BEGIN IMMEDIATE")
         _apply_migrations(db)
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -547,19 +548,7 @@ def _apply_migrations(db: sqlite3.Connection) -> None:
         # Version 17 records dated, confirmed household cash snapshots. The old
         # single starting-cash setting is retained for compatibility and seeded
         # as a snapshot only when it contains a nonzero legacy value.
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS cash_balance_snapshots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                effective_week_start TEXT NOT NULL,
-                balance_cents INTEGER NOT NULL CHECK(balance_cents >= 0),
-                confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(effective_week_start)
-            )"""
-        )
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_cash_snapshots_effective_week "
-            "ON cash_balance_snapshots(effective_week_start DESC)"
-        )
+        _ensure_cash_snapshots(db)
         settings = db.execute(
             "SELECT starting_cash_cents, financial_week_start, updated_at "
             "FROM household_settings WHERE id = 1"
@@ -816,3 +805,51 @@ def _apply_migrations(db: sqlite3.Connection) -> None:
                )""",
             (date.today().isoformat(), date.today().isoformat()),
         )
+
+    if version < 30:
+        # NULL preserves the opening-day convention for legacy snapshots.
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        _ensure_cash_snapshots(db)
+        additions = (
+            ("cash_balance_snapshots", "included_transaction_id", "INTEGER"),
+            ("cash_balance_snapshots", "dated_balance_cents", "INTEGER"),
+            ("cash_balance_snapshots", "scheduled_activity_included",
+             "INTEGER NOT NULL DEFAULT 0 CHECK(scheduled_activity_included IN (0, 1))"),
+            ("transactions", "is_unconfirmed_schedule",
+             "INTEGER NOT NULL DEFAULT 0 CHECK(is_unconfirmed_schedule IN (0, 1))"),
+            ("transactions", "extra_debt_payment", "INTEGER NOT NULL DEFAULT 0 CHECK(extra_debt_payment IN (0, 1))"),
+            ("transactions", "debt_principal_applied_cents", "INTEGER CHECK(debt_principal_applied_cents >= 0)"),
+            ("household_settings", "extra_debt_order",
+             "TEXT NOT NULL DEFAULT 'avalanche' CHECK(extra_debt_order IN ('avalanche', 'snowball', 'manual'))"),
+            ("credit_cards", "extra_payment_priority",
+             "INTEGER NOT NULL DEFAULT 100 CHECK(extra_payment_priority >= 0)"),
+            ("credit_cards", "interest_method",
+             "TEXT NOT NULL DEFAULT 'monthly' CHECK(interest_method IN ('monthly', 'daily_simple', 'off'))"),
+        )
+        for table, column, definition in additions:
+            if column not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                if column == "is_unconfirmed_schedule":
+                    db.execute(
+                        """UPDATE transactions SET is_unconfirmed_schedule = 1
+                           WHERE linked_obligation_type IN ('income', 'bill')
+                             AND notes = 'Automatically posted to the internal ledger; edit or delete to correct.'"""
+                    )
+
+
+
+def _ensure_cash_snapshots(db):
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS cash_balance_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            effective_week_start TEXT NOT NULL,
+            balance_cents INTEGER NOT NULL CHECK(balance_cents >= 0),
+            confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(effective_week_start)
+        )"""
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_cash_snapshots_effective_week "
+        "ON cash_balance_snapshots(effective_week_start DESC)"
+    )

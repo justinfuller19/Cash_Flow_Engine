@@ -3,9 +3,10 @@
 **Status:** Historical weekly/buffer phases retained for reference; current work follows docs/PAY_PERIOD_FORECAST_SPEC.md  
 **Purpose:** Track implementation progress for this upgrade. Update the checkboxes and status as code, tests, and documentation are completed. A checkbox may be marked complete only when the change is present in the PR branch and supported by tests. An open PR is not part of `main` until merged.
 
-## Current owner-approved direction (2026-11-08)
+## Current owner-approved direction
 
-The weekly mandatory-buffer model described in the historical phases below is superseded. The active product specification is docs/PAY_PERIOD_FORECAST_SPEC.md: rolling three-month pay periods, a configurable fixed-anchor paycheck grouping window (2 days by default), and a spendable soft end-of-period target. Do not mark historical buffer semantics as current behavior or reintroduce a mandatory buffer.
+The active financial rules are in [the pay-period specification](PAY_PERIOD_FORECAST_SPEC.md). The protected buffer applies to each pay period; current cash is based on dated confirmation and recorded transactions. Earlier weekly and soft-target sections below are historical.
+
 
 ## Goal
 
@@ -338,3 +339,13 @@ Historical weekly/buffer phases above remain for project history only. The pay-p
 - [x] Require confirmation before an expense edit creates or worsens a shortfall.
 - [x] Keep paid bills in their due-date period without reserving cash again.
 - [x] Remove unused calendar and reservation helpers and obsolete dashboard styles.
+
+## Protected rolling cash update
+
+- [x] Apply dated cash snapshots and same-day ledger cutoffs while preserving older opening-week snapshots.
+- [x] Check due-date funding and the protected period-end buffer across the extended model.
+- [x] Recalculate feasible savings and show missed deadlines, retaining signed checklist contribution reconciliation.
+- [x] Recommend extra debt payments from available cash after obligations, reserves, and savings. Show configurable interest and payoff estimates.
+- [x] Preserve legacy auto-posted entries as unconfirmed ledger history and verify the v30 migration on synthetic data.
+
+This work is proposed on the protected rolling cash branch. No production upgrade is included.

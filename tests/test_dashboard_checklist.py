@@ -17,7 +17,8 @@ def seed_planned_household(tmp_path, monkeypatch):
     person = client.post("/api/people", json={"name": "Member"}).json()
     weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     client.patch("/api/household/settings", json={
-        "buffer_target_cents": 10000, "financial_week_start": weekdays[today.weekday()]
+        "starting_cash_cents": 50000, "starting_cash_as_of_date": today.isoformat(),
+        "end_of_period_target_cents": 10000, "financial_week_start": weekdays[today.weekday()]
     })
     client.post(
         "/api/income-sources",
@@ -105,8 +106,8 @@ def test_checklist_savings_actual_updates_goal_and_carryover_history(tmp_path, m
         assert db.execute("SELECT COUNT(*) FROM surplus_allocations").fetchone()[0] == 0
 
     forecast = client.get("/api/cash-flow/pay-periods", params={"as_of_date": today.isoformat()}).json()
-    assert forecast["current_cash_cents"] == -4000
-    assert forecast["periods"][0]["savings_cents"] == 0
+    assert forecast["current_cash_cents"] == 46000
+    assert forecast["periods"][0]["savings_cents"] == 6000
     assert client.delete(f"/api/transactions/{transaction['id']}").status_code == 200
     with database.connect() as db:
         goal = db.execute(

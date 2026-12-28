@@ -15,6 +15,7 @@ class TransactionCreate(BaseModel):
     amount_cents: int
     account_name: str | None = Field(default=None, max_length=120)
     notes: str | None = Field(default=None, max_length=1000)
+    extra_debt_payment: bool = False
     confirm_reserved_bill_impact: bool = False
 
     @model_validator(mode="after")
@@ -29,6 +30,7 @@ class TransactionCreate(BaseModel):
 
 
 class TransactionUpdate(BaseModel):
+    confirm_scheduled_entry: bool = False
     transaction_date: date | None = None
     category: str | None = Field(default=None, min_length=1, max_length=40)
     transaction_type: Literal['income', 'expense', 'transfer'] | None = None
@@ -39,6 +41,7 @@ class TransactionUpdate(BaseModel):
     account_name: str | None = Field(default=None, max_length=120)
     notes: str | None = Field(default=None, max_length=1000)
 
+    extra_debt_payment: bool = False
     confirm_reserved_bill_impact: bool = False
 
     @model_validator(mode="before")
@@ -74,3 +77,5 @@ class TransactionOut(BaseModel):
     account_name: str | None
     notes: str | None
     created_at: str
+    is_unconfirmed_schedule: bool = False
+    extra_debt_payment: bool = False

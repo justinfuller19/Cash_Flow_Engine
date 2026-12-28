@@ -1,112 +1,48 @@
-# Pay-Period Forecast Specification
+# Pay-period cash forecast
 
-**Owner-approved:** 2026-11-08  
-**Status:** Authoritative current product specification. This supersedes the legacy weekly mandatory-buffer model.
+The dashboard, pay-period report, checklist, and daily reminders use the same rolling forecast. All monetary calculations use integer cents. The app records household activity and displays estimates. It does not initiate payments or transfers.
 
-## Paycheck grouping and period boundaries
+## Actual cash and reconciliation
 
-- The household setting `paycheck_group_window_days` controls the maximum number of calendar days between the first paycheck in a group and any later paycheck in that group. Default: 2; allowed range: 0–14.
-- Always compare a candidate paycheck with the group's first paycheck, never the previous paycheck. This prevents transitive chains from stretching a group.
-- The pay period begins on the group's final paycheck date. Income from every paycheck in the group belongs to that period.
-- The period ends the day before the next group's final paycheck date.
-- A bill due between two paychecks in the same group belongs to the preceding period. A bill due exactly on the period-start payday belongs to the new period.
-- Example: Friday and the following Wednesday are separate groups with a 2-day setting. Friday starts a period ending Tuesday; Wednesday starts the next period.
+- Confirm a spendable cash balance on a date. The snapshot includes ledger entries already saved for that date. The forecast applies later-dated entries and entries added after confirmation on the snapshot date. When adding a same-day entry that the bank balance already included, re-confirm the balance after entering it. An edit or deletion of an entry covered by a snapshot does not rewrite that snapshot.
+- Check the snapshot option for scheduled activity only when the balance already includes all paychecks and payments scheduled through that date. Leave it clear to retain unresolved activity due on the snapshot date. When a snapshot is set, open items dated earlier than that snapshot are assumed reconciled. If an older bill is still outstanding, retain a snapshot from before its due date or set its next due date to the date it will be paid.
+- Existing opening-week snapshots retain their inclusive transaction boundary. The v30 SQLite migration preserves existing data and flags identifiable automatically posted paychecks and bills for review. These entries become actual cash when explicitly confirmed in Transactions. The forecast never creates new automatic paycheck or bill ledger entries.
+- Link actual receipts and payments in Transactions when possible. A receipt can replace one paycheck, preferring an explicit link within two days. An unlinked receipt needs both an exact amount and a matching paycheck description. A linked bill payment matches the closest eligible occurrence, up to seven days early by default or within the bill's configured flexible window. Partial payments leave a remainder.
+- Future-dated ledger entries are projected on their expected dates. A future linked bill or debt payment replaces the applicable amount once. If the payment is dated after the due date, the forecast checks and holds the cash from the due date until payment. A past-due unpaid bill or debt minimum after the cash baseline is due immediately in the forecast.
+- Explicitly linked debt payments apply to the nearest monthly due-date cycle. Use **Extra principal only** for a payment that should leave the minimum due. A due-dated recorded debt payment reduces the saved debt balance once and consumes checking cash once. Corrections reverse the amount actually applied for entries recorded under this schema.
+- Linked savings contributions debit the ledger and increase the goal balance once. A recorded partial contribution reduces the current period's suggested amount. Edits and deletes reverse the corresponding goal balance and update contribution history.
 
-## Forecast horizon and cash
+## Pay periods and the cash buffer
 
-- Forecast every pay period whose start date falls within the next three months.
-- Current-period starting cash is today's confirmed cash snapshot. It already includes paychecks received and bills paid; do not count those again.
-- In the current period, include only unpaid bills due from today through period end and paychecks not yet received.
-- Later periods begin with the prior period's projected ending cash plus that period's expected income.
-- Store and calculate money as integer cents.
+Paychecks join a group when their date is within the configured number of calendar days of that group's first paycheck. The default is two days. The last payday starts the new period. A bill between grouped paydays belongs to the preceding period. Projected group income becomes available at the group's last payday. An earlier receipt that actually occurred becomes part of recorded cash when entered.
 
-## Reservations and soft target
+Projected ending cash rolls into the next period. Income is available before obligations on the same forecast date. Actual cash available today excludes projected receipts. Required bills and debt minimums must have funding at their due dates. The saved minimum buffer applies at every period end. It is a cash floor and never a ledger debit.
 
-- Reserved cash consists of bills, planned savings contributions, and planned debt/card payments. Each dollar is reserved at most once.
-- The user-configured end-of-period target is a soft goal, not a reservation or protected floor. It is spendable.
-- Outflow is bills due plus savings contributions plus debt payments.
-- Savings deadline contributions are recalculated each period as remaining goal amount divided by remaining pay periods. A missed contribution increases later contributions; do not silently reduce savings.
-- Ongoing savings goals contribute their fixed amount every period.
-- Debt balances are projected chronologically: add interest on configured interest dates, then subtract payments on their planned dates. Stop future payments once the debt is paid off. Do not persist estimates as actual transactions.
+The backward calculation takes the greater of three requirements for each period's ending cash: the buffer, the next period's largest dated funding requirement before crediting later inflows, and the next period's ending cash requirement adjusted by its net cash flow. This can reserve cash multiple periods ahead.
 
-## Backward carry-over
+**Safe to spend** is the amount of confirmed cash that can be withdrawn today while preserving all dated requirements, period-end buffers, and funded savings contributions. **Cash to keep** is the portion of current cash covered by that calculation. An unavoidable shortfall is shown with the affected date and, where applicable, the actual bill or debt minimum. If a change increases a shortfall, the ledger asks for confirmation before saving. A canceled entry leaves cash and balances as they were.
 
-For target T and periods ordered from current to future:
-- Set R(last) = T.
-- For each earlier period i, set R(i) = max(T, outflow(i+1) - income(i+1) + R(i+1)).
-- R(i) is the cash required at the end of period i to fund the next period while reaching the target later.
-- Carry-over above the target is R(i) - T. Compare the forward projected period ending balance with R(i) to report a target shortfall.
-- Max spendable is max(0, minimum projected period ending balance across the horizon).
-- Spendable while keeping the target is max(0, max spendable - T). Do not use a mandatory buffer.
+## Horizon
 
-## Transactions and internal posting
+The report initially shows pay periods beginning in the next three months and includes later periods on demand. The calculation covers at least one annual recurrence cycle, extending past known dated changes, obligations, or deadlines as needed. The calculation models up to five years plus the end of the final active pay period. When a known event is beyond that horizon, the report says so and pauses the spending recommendation. Results depend on recorded schedules and balances.
 
-- Every recorded expense reduces cash, including credit-card purchases; the user separately updates the card balance.
-- If a transaction would consume reserved bill cash, warn and require confirmation. On confirmation, identify the exact bills and dates that become underfunded. When a confirmed cash baseline exists, also warn if a transaction exceeds max spendable or pushes a later period below zero, even when the final shortfall would otherwise fall on a savings reservation rather than a bill due-date event. Attribute that excess to the last bill in the first affected period so the user sees a concrete bill/date and shortfall; do not apply this max-spendable trigger before the household has confirmed a cash baseline.
-- Scheduled bills may be auto-posted to the internal ledger on the due date; scheduled paychecks may be auto-received on payday. These entries must be editable and undoable. This is not a bank payment or bank deposit.
-- Early bill payments release the reservation immediately but remain assigned to the original due-date period. Never subtract both the early transaction and the scheduled bill.
-- Actual records, expected activity, and projections must remain distinguishable.
+## Savings and extra debt payments
 
-## Reporting
+1. Protect bills, required debt minimums, dated cash requirements, and the minimum buffer before planning savings.
+2. For each dated goal, divide the remaining target by the remaining eligible pay periods, rounding up to a cent. Allocate only what can be funded, and recalculate subsequent amounts from the remaining target. Contributions occur at period end or the deadline if it comes first. A missed or partial contribution increases the pace required later. Show the amount projected to remain unfunded at the deadline. Goals with earlier deadlines come first, with saved priority breaking ties. Ongoing goal contributions are planned after dated goals.
+3. Recommend extra debt payments from the same cash shown as safe to spend. Order by highest APR, smallest current balance, or user-set priority. Cap each recommendation at the remaining recorded principal after payments already entered for future dates. Recommendations do not change balances or create transactions. Once a payment is recorded, recalculate from the updated cash and debt balances.
 
-Show the three-month pay-period view with dates, income, bills, savings, debt payments, projected ending cash, carry-in/out, and status. Display current cash, reserved cash, max spendable, and spendable while keeping the target. Surface below-target, negative/underfunded, and impossible-to-maintain-target warnings. Provide a printable report that does not split a pay period across pages.
+Debt estimates display payoff if the balance reaches zero within the modeled horizon, or the projected remaining balance. They use the saved minimum and capped principal payments. The previous fixed planned-payment field is retained for API/data compatibility. The estimate can use APR divided by 12 monthly, daily simple interest (APR divided by 365 applied to the modeled daily principal), or zero estimated interest. The selected interest date sets the monthly estimate date, with the payment due day as the default. Where interest and payment share a date, estimate interest first. Lender calculations and fees can differ, so correct the current debt balance against the lender's statement.
 
+## Acceptance scenarios
 
-## Implementation status
-
-The integrated forecast API is available at `/api/cash-flow/pay-periods`, with the printable report at `/pay-periods`. It reads saved household schedules and ledger activity, applies current-snapshot reconciliation, assigns grouped paychecks to the period beginning on the group's last payday, and projects unpaid bills, savings contributions, and debt interest/payments. The checklist below records the completed posting, savings reconciliation, and transaction-safeguard work. Remaining verification is documented in the PR description; it does not imply these listed features are unfinished.
-
-
-- [x] Due paychecks and bills can be idempotently posted to the internal transaction ledger when the live forecast is opened; entries are linked and editable/deletable, and no external payment is initiated.
-- [x] Manual expense creation now compares the proposed transaction against dated bill funding and asks for explicit confirmation with exact bill names, due dates, and new shortfall amounts.
-- [x] The printable report includes bill-level underfunding warnings in addition to negative-cash and target/carry-over warnings.
-- [x] Ongoing savings goals now expose a fixed per-pay-period contribution setting; dated goals remain dynamically recalculated by remaining pay periods.
-
-
-## Savings contribution recording
-
-Actual contributions can be recorded from the savings-goal page. Each contribution creates a negative internal-ledger transaction, increases the saved balance, and records the date of the latest contribution. The current pay period is then treated as satisfied for that goal, so the planned contribution is not reserved twice. When checking an actual contribution, remove that goal's planned contribution from the current and subsequent projected cash metrics before comparing the actual expense; this prevents the same savings amount from being counted twice. Editing or deleting the linked transaction reverses or recalculates the saved balance and last-contribution date. This remains an internal record only; no bank transfer is initiated.
-
-
-- [x] Actual savings contributions are recorded as linked internal-ledger expenses, update saved goal balances, satisfy the current pay period, and reverse correctly when the transaction is edited or deleted.
-- [x] Future-dated linked debt payments remain unapplied to the saved debt balance until their transaction date; the live forecast projects them chronologically and applies them once when due.
-- [x] Multi-month recurring bill schedules support every two, three, four, and six months, plus quarterly and yearly schedules.
-- [x] Negative opening cash is preserved so overdrafts are surfaced instead of silently clamped to zero.
-
-
-- [x] Recurring bills support per-occurrence amount overrides, one-occurrence cancellation, and restore-to-recurring-amount controls without changing the underlying schedule.
-
-
-## Grouped-paycheck bill funding
-
-When several paychecks are grouped, the group contributes all of its income to the period beginning on the group's final payday. For bill-level funding checks, those grouped paycheck amounts become available on that period start, not on the earlier paycheck dates. A bill due on the period start is funded after that day's paycheck income; a bill due between grouped paydays remains assigned to the preceding period and cannot use the grouped income.
-
-
-Actual savings contributions are subject to the same bill-funding safeguard as other expenses. The current period's planned contribution for that goal is replaced by the actual dated contribution when evaluating the warning, so it is not counted twice. If recording it would newly underfund scheduled bills, the user sees the exact bill dates and shortfalls and must explicitly confirm.
-
-## Retired legacy workflows
-
-The rolling pay-period forecast is the only user-facing cash-flow forecast.
-
-- The old `/weekly` report URL redirects to `/pay-periods`.
-- The former safe-surplus allocation API returns HTTP 410. The legacy table remains as internal bookkeeping for recorded savings-contribution history. Old planned allocations remain for compatibility but no longer reserve cash or reduce spendable amounts.
-- The old single-payday `/api/plan/preview` and `/api/plans/generate` endpoints return HTTP 410. Existing saved payday plans remain available as historical records; no new plans are generated by the retired allocation engine.
-- The weekly calculation API remains available for compatibility. The checklist and reminders calculate actions from the pay-period forecast. The checklist keeps its weekly review window for upcoming bills and debt payments.
-- The Sunday weekly forecast email and its systemd timer are retired. Daily due-date and shortfall reminders remain and direct the household to the pay-period forecast.
-
-The former mandatory buffer, safe-surplus allocation workflow, and single-payday allocation waterfall must not be reintroduced. Legacy database columns and historical rows may remain where removing them would risk existing household data.
-
-## Reconciliation and longer savings deadlines
-
-- One recorded paycheck can replace one scheduled occurrence. A paycheck recorded on or before the forecast date remains part of current ledger cash.
-- A linked bill payment applies to the nearest eligible due date once. Partial payments leave the unpaid balance on that date.
-- A recorded card payment reduces the planned amount for its nearest monthly due-date cycle, including when the saved next due date has already advanced.
-- Deleting an automatically posted ledger entry leaves the underlying schedule intact and prevents that occurrence from being posted automatically again.
-- For savings deadlines after the report horizon, use all pay periods through the deadline to calculate contributions. Show only the portions due in the three-month forecast.
-
-
-## Checklist savings and transaction edits
-
-- Checklist savings contributions are signed ledger expenses. They update the goal balance and count toward the pay period in which they were recorded. The database upgrade reconciles older checklist-created entries with their goals and corrects the expense sign.
-- Expense edits that create or worsen a funding shortfall ask for confirmation before replacing the original entry.
-- A fully paid bill stays visible in its original due-date period with zero left to reserve. The expense affects cash on the recorded payment date.
+| Scenario | Expected result |
+| --- | --- |
+| Confirm $500 after today's activity, then record $300 | Current cash is $200. The next paycheck adds to that balance after intervening bills. |
+| Start at $500, with two later deficits totaling $300 and a $100 buffer | Keep $400 and allow $100 of spending. One cent beyond that creates a buffer warning. |
+| A bill falls between paychecks two days apart | Test funding from the prior period on the bill's due date. Credit grouped projected income on the final payday. |
+| A $100 future bill payment is dated after its due date | Check for $100 on the due date. Debit the one entered payment on its future date. |
+| Save $1,000 across 17 weekly periods | First planned contribution is $58.83. If a week passes without a transfer, recalculate over 16 periods. |
+| Cash cannot meet a savings deadline | Protect required cash first. Display the estimated amount missed. |
+| Debt minimums and savings are covered, with $125 safe today | Propose at most $125 in the chosen order, capped by balances. Using some cash for spending reduces the proposal immediately. |
+| Upgrade from v29 with a scheduled ledger entry | Preserve the entry and its schedule. Include it as actual cash only after confirmation. |
