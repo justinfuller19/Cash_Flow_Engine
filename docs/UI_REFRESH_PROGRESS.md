@@ -1,32 +1,21 @@
-# CashFlow Engine UI Refresh — Progress Log
+# CashFlow Engine interface
 
-## Goal
-Deliver one cohesive pull request that makes daily household money management easier without changing the financial engine, API contracts, stored data, or allocation rules.
+## Daily workflow
 
-## Design decisions
-- Lead with the existing safe-to-spend figure and a clear next-action path.
-- Use four primary destinations: Home, Checklist, Activity, and More.
-- Keep the CashFlow Engine title in the existing top title bar only; keep Account settings and Log out exclusively inside More.
-- Put secondary reports and management pages under More.
-- On mobile, use a persistent bottom navigation with accessible touch targets.
-- Collapse secondary dashboard metrics under “At a glance.”
-- Explain the existing forecast and household buffer in plain language; the buffer is a forecast-protection rule, not an extra deduction to apply again.
-- Retain existing routes, detailed reports, management controls, account settings, and API documentation.
-- Respect reduced-motion preferences and visible keyboard focus; keep the app on a bright, consistent light theme regardless of device dark-mode preference.
+Home separates current cash, cash to keep for forecast commitments, the period-end buffer, and what is safe to spend. Confirm cash from Home and record an expense or income from the same screen. Upcoming cash activity is labeled by type, and the forecast shows dated funding gaps. Savings cards show deadlines and funded contributions. Extra debt recommendations share the safe spending amount.
 
-## Implementation checklist
-- [x] Shared responsive design tokens and common component styling.
-- [x] Consistent primary navigation and mobile navigation behavior.
-- [x] Remove the duplicate navbar brand and keep account actions only in the More dropdown.
-- [x] Home dashboard hierarchy and progressive disclosure for secondary metrics.
-- [x] Quick paths to checklist, transactions, and weekly forecast.
-- [x] In-place explanation of the existing safe-to-spend calculation and buffer role.
-- [x] Keep future forecast buffer gaps visible on Home when the forecast indicates a positive gap, with a direct link to the weekly forecast.
-- [x] Pin dashboard metric label hooks in regression tests so label changes are noticed during review.
-- [x] Preserve existing financial API values and calculation paths.
-- [x] Add focused UI injection and dashboard-enhancement tests.
-- [x] Run the full pytest suite successfully on Python 3.11, 3.12, and 3.13.
-- [x] Review PR feedback and address both non-blocking suggestions: regression coverage for label-based metric hooks and a visible future-buffer-gap warning.
+Activity puts recorded transactions, future-dated entries, and legacy entries awaiting confirmation in separate views. Link recorded payments to scheduled items to reconcile them. The bill and debt match review uses the existing matching APIs. Confirm a match to link the existing transaction.
 
-## Safety and validation
-No financial formulas, allocation priorities, database schema, transaction semantics, or deployment configuration are intentionally changed in this UI refresh. The UI displays existing API values. CI passed the full test suite on Python 3.11, 3.12, and 3.13 before these follow-up review fixes. The follow-up adds a visible Home warning when the forecast buffer gap is positive; the warning links to the weekly forecast and disappears when the gap is zero, negative, or unavailable. Label-hook regression tests pin the metric names used by the presentation script. Re-run CI on this follow-up before merge. The follow-up navigation cleanup preserves the top title bar, removes its duplicate Account settings / Log out links, and keeps those actions only inside More. The navbar no longer repeats the CashFlow Engine brand. These remain presentation-only changes; the PR has not been deployed to the Raspberry Pi.
+Use Bills & Debt to edit a recurring obligation. Use the pay-period forecast to change, skip, or restore one bill occurrence. The checklist records savings contributions and keeps the review status for other actions. Record the corresponding cash movements in Activity.
+
+## Dialogs and navigation
+
+- Home, Checklist, Activity, and More share a single navigation. The mobile bar stays at the bottom of the screen.
+- Edits use a single form with labeled inputs and inline validation. Escape and Cancel close the form. Keyboard focus returns to the initiating control when it is still on the page.
+- If saving would increase a bill, debt, buffer, or savings shortfall, the warning lists the impact and offers a separate confirmation. Go back to review the entry with values preserved.
+- Deleting a category requires a replacement for its recorded transactions. Data reset and update still require their exact confirmation phrases. The Settings & Data backup and the forecast’s Print / Save PDF action use the browser’s normal download and print controls.
+- The old report and planner URL redirects still work. Archived records and the weekly compatibility API are retained.
+
+## Verification
+
+The interface work uses the existing cash projection, SQLite schema, and household authentication. Browser acceptance uses disposable accounts and databases. Verify desktop at 1440px and mobile at 390px, including registration and sign-in, forecast settings, household setup and overrides, recurring and single-date bills, ledger edits and over-limit confirmation, savings, checklist, debt, category reassignment, backup/reset, print, and keyboard focus. Exercise the updater’s cancellation and error paths with a simulated response. Raspberry Pi service execution requires testing on the deployment device.

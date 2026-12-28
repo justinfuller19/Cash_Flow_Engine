@@ -107,7 +107,7 @@ def test_transactions_page_and_dashboard_month_totals(tmp_path, monkeypatch):
     page = client.get("/transactions")
     assert page.status_code == 200
     assert "Transactions" in page.text
-    assert "/api/transactions" in page.text
+    assert "/api/transactions" in client.get("/ui/transactions.js").text
 
 
 def test_category_management_preserves_and_reassigns_transaction_history(tmp_path, monkeypatch):

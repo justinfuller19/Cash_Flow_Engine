@@ -251,11 +251,11 @@ button:disabled{opacity:.55}.toggle{background:#475569;margin-top:10px}
 .title{font-weight:700}.detail{color:#5c687a;font-size:.9rem;margin-top:4px}.progress{height:8px;background:#e2e8f0;border-radius:8px;overflow:hidden;margin-top:8px}
 .fill{height:100%;background:#0e7490}
 </style></head><body><main>
-<a href="/">← Dashboard</a><h1>Savings Goals</h1>
+<h1>Savings Goals</h1>
 <p class="muted">Set a target date to calculate the contribution needed each pay period, or choose a fixed per-period amount for ongoing savings. Contributions are forecast only; nothing moves automatically.</p>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <section class="card"><h2>Add a savings goal</h2>
-<form id="goal-form">
+<details class="cfe-add-form"><summary>Add a goal</summary><form id="goal-form">
 <div><label for="goal-name">Goal name</label><input id="goal-name" name="name" maxlength="120" required placeholder="Emergency fund, vacation"></div>
 <div><label for="goal-target">Goal amount ($, optional)</label><input id="goal-target" name="target" type="number" min="0" step="0.01" value="0"><small class="muted">Use $0 for ongoing general savings with no finish line.</small></div>
 <div><label for="goal-current">Already saved ($)</label><input id="goal-current" name="current" type="number" min="0" step="0.01" value="0" required></div>
@@ -263,22 +263,25 @@ button:disabled{opacity:.55}.toggle{background:#475569;margin-top:10px}
 <div><label for="goal-priority">Priority (lower is sooner)</label><input id="goal-priority" name="priority" type="number" min="0" max="10000" step="1" value="100" required></div>
 <div><label for="goal-contribution">Ongoing contribution per pay period ($)</label><input id="goal-contribution" name="contribution_per_period" type="number" min="0" step="0.01" value="0" required><small class="muted">Used for ongoing goals without a deadline. Dated goals calculate the amount needed from the remaining target and remaining pay periods.</small></div>
 <div><button type="submit">Save goal</button></div>
-</form></section>
+</form></details></section>
 <section class="card"><h2>Your goals</h2><ul id="goals" class="list"><li>Loading goals…</li></ul></section>
-<section class="card"><h2>How contributions are planned</h2><p class="muted">The forecast protects bills, minimum debt payments, and your cash buffer first. Deadline contributions adjust to your remaining pay periods and available cash. Ongoing goals use the per-period amount you set.</p></section>
+
 </main>
 <script>
+const ui=window.CashFlowUI;
 const box=document.getElementById("status");
 function message(text,error=false){box.textContent=text;box.classList.toggle("error",error);box.hidden=false;}
 function cents(value){const n=Number(value);if(!Number.isFinite(n)||n<0)throw Error("Enter a valid non-negative amount.");return Math.round((n+Number.EPSILON)*100);}
 function dollars(value){return new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(value/100);}
 async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:"Please check your entries.");return d;}
 function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=txt;return n;}
-async function refresh(){const [goals,report]=await Promise.all([api("/api/savings-goals"),api("/api/cash-flow/pay-periods")]);const list=document.getElementById("goals");list.replaceChildren();if(!goals.length){list.appendChild(el("li","muted","No savings goals saved yet."));}
+async function refresh(){const goals=await api("/api/savings-goals");
+let report;
+try{report=await api("/api/cash-flow/pay-periods");}catch(error){message("Savings forecast unavailable. " + error.message,true);}const list=document.getElementById("goals");list.replaceChildren();if(!goals.length){list.appendChild(el("li","muted","No savings goals saved yet."));}
 for(const g of goals){const li=el("li");li.appendChild(el("div","title",g.name+" · "+dollars(g.current_balance_cents)+(g.target_amount_cents>0?" of "+dollars(g.target_amount_cents):" saved · ongoing")));
 const pct=g.target_amount_cents===0?null:Math.min(100,Math.round(g.current_balance_cents/g.target_amount_cents*100));
 li.appendChild(el("div","detail",(pct===null?"Ongoing savings":pct+"% saved")+" · "+(g.target_date?"Deadline contribution recalculated each pay period · target "+g.target_date:dollars(g.contribution_per_period_cents||0)+" per pay period")+(g.last_contribution_date?" · last contribution "+g.last_contribution_date:"")+(g.active?"":" · inactive")));
-const plan=report.savings_goals.find(goal=>goal.goal_id===g.id);
+const plan=report?.savings_goals.find(goal=>goal.goal_id===g.id);
 if(plan){
  const next=plan.periods.find(period=>period.planned_contribution_cents);
  if(next)li.appendChild(el("div","detail","Next suggested contribution "+dollars(next.planned_contribution_cents)+" by "+next.date));
@@ -286,11 +289,54 @@ if(plan){
  if(plan.deadline_beyond_horizon)li.appendChild(el("div","detail","Deadline falls beyond the modeled horizon."));
 }
 if(pct!==null){const track=el("div","progress");track.setAttribute("aria-label",pct+" percent saved");const fill=el("div","fill","");fill.style.width=pct+"%";track.appendChild(fill);li.appendChild(track);}
-if(g.active){const contribute=el("button","toggle","Record contribution");contribute.type="button";contribute.addEventListener("click",async()=>{const amount=prompt("Actual contribution amount in dollars:", "0.00");if(amount===null)return;const payload={amount_cents:cents(amount),confirm_reserved_bill_impact:false};const send=()=>fetch("/api/savings-goals/"+g.id+"/contributions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});try{let response=await send();let data=await response.json();if(response.status===409&&data.detail&&data.detail.underfunded_bills){const lines=data.detail.underfunded_bills.map(b=>b.name+" ("+b.due_date+"): $"+(b.unfunded_cents/100).toFixed(2)).join("\\n");if(!confirm((data.detail.message||"Recording this contribution would increase a shortfall.")+"\\n\\n"+lines+"\\n\\nRecord the contribution anyway?"))return;payload.confirm_reserved_bill_impact=true;response=await send();data=await response.json();}if(!response.ok)throw new Error((data.detail&&data.detail.message)||data.detail||"Could not record contribution.");await refresh();message("Savings contribution recorded in the ledger and goal balance.");}catch(e){message(e.message,true);}});li.appendChild(contribute);}
-const edit=el("button","toggle","Edit goal");edit.type="button";edit.addEventListener("click",async()=>{const target=prompt("Target amount in dollars:",(g.target_amount_cents/100).toFixed(2));if(target===null)return;const current=prompt("Amount already saved in dollars:",(g.current_balance_cents/100).toFixed(2));if(current===null)return;const priority=prompt("Priority (lower is sooner):",String(g.priority));if(priority===null)return;const targetDate=prompt("Target date YYYY-MM-DD (leave blank for ongoing savings):",g.target_date||"");if(targetDate===null)return;const contribution=prompt("Ongoing contribution per pay period in dollars (used only without a target date):",((g.contribution_per_period_cents||0)/100).toFixed(2));if(contribution===null)return;try{await api("/api/savings-goals/"+g.id,{method:"PATCH",body:JSON.stringify({target_amount_cents:cents(target),current_balance_cents:cents(current),priority:Number(priority),contribution_per_period_cents:cents(contribution),target_date:targetDate||null})});await refresh();message("Savings goal updated.");}catch(e){message(e.message,true);}});li.appendChild(edit);
-const toggle=el("button","toggle",g.active?"Deactivate":"Reactivate");toggle.type="button";toggle.addEventListener("click",async()=>{toggle.disabled=true;try{await api("/api/savings-goals/"+g.id,{method:"PATCH",body:JSON.stringify({active:!g.active})});await refresh();message("Savings goal status updated.");}catch(e){message(e.message,true);toggle.disabled=false;}});li.appendChild(toggle);
-const remove=el("button","toggle","Delete goal");remove.type="button";remove.addEventListener("click",async()=>{if(!confirm("Permanently delete savings goal "+g.name+"?"))return;remove.disabled=true;try{await api("/api/savings-goals/"+g.id,{method:"DELETE"});await refresh();message("Savings goal deleted.");}catch(e){message(e.message,true);remove.disabled=false;}});li.appendChild(remove);list.appendChild(li);}
+if (g.active) {
+  const contribute=el("button","","Record contribution");
+  contribute.type="button";
+  contribute.addEventListener("click", async event => {
+    const today=ui.localDate();
+    const saved=await ui.dialog({
+      title:"Record savings contribution", description:g.name + ". Record the money you already moved into savings.",
+      fields:[
+        ui.money("amount_cents","Amount contributed ($)",undefined,{zero:false}),
+        {name:"contribution_date", label:"Transfer date", type:"date", value:today, max:today, required:true}
+      ],
+      submitLabel:"Record contribution",
+      onSubmit:values=>ui.saveWithImpact("/api/savings-goals/"+g.id+"/contributions","POST",values,"Record anyway")
+    },event.currentTarget);
+    if(saved)await ui.refreshAfterSave(refresh,box,"Contribution recorded in your cash ledger and savings balance.");
+  });
+  li.appendChild(contribute);
 }
-document.getElementById("goal-form").addEventListener("submit",async(e)=>{e.preventDefault();const f=e.currentTarget;const b=f.querySelector("button");b.disabled=true;try{await api("/api/savings-goals",{method:"POST",body:JSON.stringify({name:f.elements.name.value.trim(),target_amount_cents:cents(f.elements.target.value),current_balance_cents:cents(f.elements.current.value),target_date:f.elements.target_date.value||null,priority:Number(f.elements.priority.value),contribution_per_period_cents:cents(f.elements.contribution_per_period.value)})});f.reset();f.elements.current.value="0";f.elements.priority.value="100";f.elements.contribution_per_period.value="0";await refresh();message("Savings goal saved.");}catch(err){message(err.message,true);}finally{b.disabled=false;}});
+const edit=el("button","cfe-secondary","Edit goal");edit.type="button";
+edit.addEventListener("click",async event=>{
+  const saved=await ui.dialog({
+    title:"Edit savings goal",
+    fields:[
+      {name:"name",label:"Goal name",value:g.name,maxLength:120,required:true,full:true},
+      ui.money("target_amount_cents","Target amount ($)",g.target_amount_cents),
+      ui.money("current_balance_cents","Already saved ($)",g.current_balance_cents),
+      {name:"target_date",label:"Deadline (optional)",type:"date",value:g.target_date},
+      {name:"priority",label:"Priority (lowest first)",type:"number",min:0,max:10000,required:true,parse:Number,value:g.priority},
+      ui.money("contribution_per_period_cents","Ongoing contribution per pay period ($)",g.contribution_per_period_cents,
+        {help:"Used only when the goal has no deadline."})
+    ],
+    onSubmit:values=>ui.request("/api/savings-goals/"+g.id,{method:"PATCH",data:{...values,target_date:values.target_date||null}})
+  },event.currentTarget);
+  if(saved)await ui.refreshAfterSave(refresh,box,"Savings goal updated.");
+});
+li.appendChild(edit);
+const toggle=el("button","toggle",g.active?"Deactivate":"Reactivate");toggle.type="button";toggle.addEventListener("click",async()=>{toggle.disabled=true;try{await api("/api/savings-goals/"+g.id,{method:"PATCH",body:JSON.stringify({active:!g.active})});await refresh();message("Savings goal status updated.");}catch(e){message(e.message,true);toggle.disabled=false;}});li.appendChild(toggle);
+const remove=el("button","cfe-secondary","Delete goal");remove.type="button";
+remove.addEventListener("click",async event=>{
+  const saved=await ui.confirmAction({
+    title:"Delete " + g.name + "?",
+    description:"The forecast will stop reserving contributions for this goal. Recorded ledger entries remain.",
+    submitLabel:"Delete goal", destructive:true,
+    onSubmit:()=>ui.request("/api/savings-goals/"+g.id,{method:"DELETE"})
+  },event.currentTarget);
+  if(saved)await ui.refreshAfterSave(refresh,box,"Savings goal deleted.");
+});li.appendChild(remove);list.appendChild(li);}
+}
+document.getElementById("goal-form").addEventListener("submit",async(e)=>{e.preventDefault();const f=e.currentTarget;const b=f.querySelector("button");b.disabled=true;try{await api("/api/savings-goals",{method:"POST",body:JSON.stringify({name:f.elements.name.value.trim(),target_amount_cents:cents(f.elements.target.value),current_balance_cents:cents(f.elements.current.value),target_date:f.elements.target_date.value||null,priority:Number(f.elements.priority.value),contribution_per_period_cents:cents(f.elements.contribution_per_period.value)})});f.reset();f.elements.current.value="0";f.elements.priority.value="100";f.elements.contribution_per_period.value="0";f.closest("details").open=false;await ui.refreshAfterSave(refresh,box,"Savings goal saved.");}catch(err){message(err.message,true);}finally{b.disabled=false;}});
 refresh().catch(e=>message("Could not load savings goals: "+e.message,true));
 </script></body></html>"""

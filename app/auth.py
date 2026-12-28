@@ -181,21 +181,21 @@ button{{margin-top:20px;width:100%;padding:12px;border:0;border-radius:8px;backg
 def login_page(error: str = ""):
     msg = f'<p class="error">{error}</p>' if error else ""
     return _page("Household login", f'''{msg}<p class="muted">Sign in to your shared household budget.</p>
-<form method="post" action="/login"><label>Username or email</label><input name="username" autocomplete="username" required maxlength="254">
-<label>Password</label><input name="password" type="password" autocomplete="current-password" required><button>Sign in</button></form>
+<form method="post" action="/login"><label for="username">Username or email</label><input id="username" name="username" autocomplete="username" required maxlength="254">
+<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required><button>Sign in</button></form>
 <p class="muted">New household? <a href="/register">Create an account</a></p>''', show_brand=True)
 
 def register_page(error: str = ""):
     msg = f'<p class="error">{error}</p>' if error else ""
     return _page("Create household", f'''{msg}<p class="muted">One login is shared by your household. Each household's budget is private.</p>
-<form method="post" action="/register"><label>Household name</label><input name="household_name" required maxlength="120">
-<label>Username or email</label><input name="username" required minlength="3" maxlength="254" autocomplete="username">
-<label>Password (at least 12 characters)</label><input name="password" type="password" required minlength="12" autocomplete="new-password">
+<form method="post" action="/register"><label for="household-name">Household name</label><input id="household-name" name="household_name" required maxlength="120">
+<label for="username">Username or email</label><input id="username" name="username" required minlength="3" maxlength="254" autocomplete="username">
+<label for="password">Password (at least 12 characters)</label><input id="password" name="password" type="password" required minlength="12" autocomplete="new-password">
 <button>Create household account</button></form><p class="muted"><a href="/login">Already registered? Sign in</a></p>''', show_brand=True)
 
 async def household_auth_guard(request: Request, call_next):
     path = request.url.path
-    if path == BRAND_LOGO_URL:
+    if path in {BRAND_LOGO_URL, "/ui/interface.js"}:
         return await call_next(request)
     initialize_auth_database()
     if path == "/health" or path in {"/login", "/register", "/logout"}:
@@ -322,10 +322,10 @@ def account_page(error: str = "", success: str = "") -> HTMLResponse:
 <p class="muted">Manage notification delivery and the shared household password.</p>
 <p><strong>{name}</strong><br><span class="muted">Login: {username}</span></p>
 <form method="post" action="/account">
-<label>Notification email (optional)</label><input name="notification_email" type="email" maxlength="254" value="{email}" autocomplete="email">
+<label for="notification-email">Notification email (optional)</label><input id="notification-email" name="notification_email" type="email" maxlength="254" value="{email}" autocomplete="email">
 <p class="muted">Only this address receives this household's scheduled reports and reminders.</p>
-<label>Current password (required to save)</label><input name="current_password" type="password" autocomplete="current-password" required>
-<label>New password (optional; at least 12 characters)</label><input name="new_password" type="password" minlength="12" autocomplete="new-password">
+<label for="current-password">Current password (required to save)</label><input id="current-password" name="current_password" type="password" autocomplete="current-password" required>
+<label for="new-password">New password (optional; at least 12 characters)</label><input id="new-password" name="new_password" type="password" minlength="12" autocomplete="new-password">
 <button>Save account settings</button></form>""")
 
 async def account_update_route(request: Request):

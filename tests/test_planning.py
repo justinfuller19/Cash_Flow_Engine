@@ -67,4 +67,4 @@ def test_old_planner_url_redirects_to_current_checklist():
     assert response.headers["location"] == "/checklist"
     checklist = client.get("/checklist")
     assert checklist.status_code == 200
-    assert "generated automatically" in checklist.text
+    assert "Record cash activity in Activity" in checklist.text

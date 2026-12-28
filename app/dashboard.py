@@ -387,29 +387,92 @@ h1{color:#155e75;margin:8px 0}.muted{color:#5c687a;line-height:1.5}
 label{display:block;font-size:.9rem;font-weight:650;margin-bottom:5px}input,select{width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}
 button{border:0;border-radius:8px;padding:10px 12px;background:#0e7490;color:white;font-weight:700;cursor:pointer}
 button:disabled{opacity:.55}.status{padding:12px;border-radius:9px;background:#e0f2fe;color:#075985}.error{background:#fee2e2;color:#991b1b}.status[hidden]{display:none}
-</style></head><body><main><a href="/">← Dashboard</a><h1>Payday Checklist</h1>
-<p class="muted">This checklist is generated automatically from the pay-period forecast, with bills and debt payments filtered to this financial week. Record what you actually did; this never sends a payment. For paycheck and bill reconciliation, also record the transaction.</p>
+</style></head><body><main><h1>Payday Checklist</h1>
+<p class="muted">Review scheduled bills, debt minimums and paychecks this financial week. Record cash activity in Activity and confirmed savings here or under Savings Goals.</p>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <section class="card"><div id="items">Loading checklist…</div><nav id="checklist-pagination" aria-label="Checklist pages" class="controls"></nav></section></main>
 <script>
-const box=document.getElementById("status");
-function message(text,error=false){box.textContent=text;box.classList.toggle("error",error);box.hidden=false;}
-function dollars(cents){return new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(cents/100);}
-function cents(value){if(value==="")return null;const n=Number(value);if(!Number.isFinite(n)||n<0)throw Error("Actual amount must be non-negative.");return Math.round((n+Number.EPSILON)*100);}
-async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok){const e=Error(typeof d.detail==="string"?d.detail:(d.detail?.message||"Please check your entries."));e.status=r.status;e.detail=d.detail;throw e;}return d;}
-function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=txt;return n;}
-const PAGE_SIZE=10;let checklistItems=[];let checklistPage=1;
-function renderChecklistPage(){const root=document.getElementById("items");const nav=document.getElementById("checklist-pagination");root.replaceChildren();nav.replaceChildren();if(!checklistItems.length){root.appendChild(el("p","muted","Nothing needs attention right now for this financial week."));return;}
-const pageCount=Math.ceil(checklistItems.length/PAGE_SIZE);checklistPage=Math.min(checklistPage,pageCount);const start=(checklistPage-1)*PAGE_SIZE;
-for(const item of checklistItems.slice(start,start+PAGE_SIZE)){const card=el("div","item","");card.appendChild(el("div","title",item.name+" · planned "+dollars(item.funded_cents)));
-card.appendChild(el("div","detail",item.category+" · plan "+item.plan_period_start+" to "+item.plan_period_end+(item.due_date?" · due "+item.due_date:"")+(item.unfunded_cents?" · planned shortfall "+dollars(item.unfunded_cents):"")));
-const controls=el("div","controls","");const statusWrap=el("div","","");const statusLabel=el("label","","Status");const status=document.createElement("select");statusLabel.appendChild(status);for(const value of ["pending","completed","skipped","attention"]){const option=document.createElement("option");option.value=value;option.textContent=value[0].toUpperCase()+value.slice(1);status.appendChild(option);}status.value=item.status;statusWrap.appendChild(statusLabel);controls.appendChild(statusWrap);
-const amountWrap=el("div","","");const amountLabel=el("label","","Actual amount ($)");const amount=document.createElement("input");amount.type="number";amount.min="0";amount.step="0.01";amount.placeholder="Optional";amount.value=item.actual_amount_cents===null?"":(item.actual_amount_cents/100).toFixed(2);amountLabel.appendChild(amount);amountWrap.appendChild(amountLabel);controls.appendChild(amountWrap);
-const dateWrap=el("div","","");const dateLabel=el("label","","Actual date");const actualDate=document.createElement("input");actualDate.type="date";actualDate.value=item.actual_date||"";dateLabel.appendChild(actualDate);dateWrap.appendChild(dateLabel);controls.appendChild(dateWrap);
-const save=el("button","","Save action");save.type="button";save.addEventListener("click",async()=>{save.disabled=true;try{const actual=cents(amount.value);const payload={status:status.value,actual_amount_cents:actual,actual_date:actualDate.value||null};const send=()=>api("/api/plan-items/"+item.id,{method:"PATCH",body:JSON.stringify(payload)});try{await send();}catch(e){if(e.status!==409||!e.detail?.underfunded_bills)throw e;const bills=e.detail.underfunded_bills.map(b=>b.name+" due "+b.due_date+": "+dollars(b.unfunded_cents)+" short");if(!confirm([e.message,...bills,"Record the contribution anyway?"].join("\\n"))){save.disabled=false;return;}payload.confirm_reserved_bill_impact=true;await send();}await refresh();message("Checklist action saved.");}catch(e){message(e.message,true);save.disabled=false;}});controls.appendChild(save);card.appendChild(controls);root.appendChild(card);}
-const previous=el("button","","Previous");previous.type="button";previous.disabled=checklistPage===1;previous.addEventListener("click",()=>{checklistPage--;renderChecklistPage();});nav.appendChild(previous);
-nav.appendChild(el("span","detail","Page "+checklistPage+" of "+pageCount+" · "+checklistItems.length+" actions"));
-const next=el("button","","Next");next.type="button";next.disabled=checklistPage===pageCount;next.addEventListener("click",()=>{checklistPage++;renderChecklistPage();});nav.appendChild(next);}
-async function refresh(){checklistItems=await api("/api/checklist");renderChecklistPage();}
-refresh().catch(e=>message("Could not load checklist: "+e.message,true));
+const ui=window.CashFlowUI;
+const {element:el,dollars,dateLabel}=ui;
+const statusBox=document.getElementById("status");
+const pageSize=10;
+let checklistItems=[],page=1;
+const statusOptions=[
+ {value:"pending",label:"Pending"},{value:"attention",label:"Needs attention"},
+ {value:"completed",label:"Mark complete"},{value:"skipped",label:"Skip on checklist"}
+];
+function action(label,handle,style="cfe-secondary"){
+ const button=el("button",style,label);
+ button.type="button";
+ button.addEventListener("click",async event=>{
+  try{await handle(event.currentTarget);}catch(error){ui.feedback(statusBox,error.message,true);}
+ });
+ return button;
+}
+async function updateStatus(item,button){
+ const updated=await ui.dialog({
+  title:"Update checklist status",
+  description:item.name+". This changes the checklist status only.",
+  fields:[{name:"status",label:"Status",type:"select",value:item.status,options:statusOptions,full:true}],
+  submitLabel:"Save status",
+  onSubmit:values=>ui.request("/api/plan-items/"+item.id,{method:"PATCH",data:values})
+ },button);
+ if(updated)await ui.refreshAfterSave(refresh,statusBox,"Checklist status saved.");
+}
+async function recordSavings(item,button){
+ const today=ui.localDate();
+ const saved=await ui.dialog({
+  title:"Record savings contribution",
+  description:item.name+". Record the money you already moved into savings.",
+  fields:[
+   ui.money("actual_amount_cents","Amount contributed ($)",item.actual_amount_cents,{zero:false}),
+   {name:"actual_date",label:"Transfer date",type:"date",value:item.actual_date||today,max:today,required:true}
+  ],
+  submitLabel:"Record contribution",
+  onSubmit:values=>ui.saveWithImpact("/api/plan-items/"+item.id,"PATCH",{...values,status:"completed"},"Record anyway")
+ },button);
+ if(saved)await ui.refreshAfterSave(refresh,statusBox,"Contribution recorded in your cash ledger and savings balance.");
+}
+function render(){
+ const root=document.getElementById("items");
+ const nav=document.getElementById("checklist-pagination");
+ root.replaceChildren();nav.replaceChildren();
+ if(!checklistItems.length){root.append(el("p","muted","No checklist actions to review."));return;}
+ const pageCount=Math.ceil(checklistItems.length/pageSize);
+ page=Math.min(page,pageCount);
+ const start=(page-1)*pageSize;
+ for(const item of checklistItems.slice(start,start+pageSize)){
+  const card=el("article","item");
+  const savings=item.category==="savings";
+  card.append(el("h2","title",item.name),el("p","detail",dollars(item.requested_cents)+
+   (savings?" planned":" scheduled")+(item.due_date?" · "+dateLabel(item.due_date,true):"")));
+  if(item.unfunded_cents)card.append(el("p","detail dashboard-attention",dollars(item.unfunded_cents)+" projected shortfall"));
+  if(item.status==="attention")card.append(el("p","detail","Marked for attention"));
+  const controls=el("div","cfe-actions");
+  if(savings){
+   controls.append(action("Record contribution",button=>recordSavings(item,button),""));
+  }else{
+   const names={income:"Record income",bill:"Record payment",debt:"Record payment"};
+   const recordAction=names[item.category];
+   if(recordAction){
+    const link=el("a","cfe-button",recordAction);
+    link.href="/transactions?record="+(item.category==="income"?"income":"expense")+
+     "&description="+encodeURIComponent(item.name.replace(/^[^:]+: /,""));
+    controls.append(link);
+   }
+  }
+  controls.append(action("Update status",button=>updateStatus(item,button)));
+  card.append(controls);
+  root.append(card);
+ }
+ if(pageCount>1){
+  const previous=action("Previous",()=>{page--;render();});
+  previous.disabled=page===1;
+  const next=action("Next",()=>{page++;render();});
+  next.disabled=page===pageCount;
+  nav.append(previous,el("span","detail","Page "+page+" of "+pageCount),next);
+ }
+}
+async function refresh(){checklistItems=await ui.request("/api/checklist");render();}
+refresh().catch(error=>ui.feedback(statusBox,"Checklist unavailable. "+error.message,true));
 </script></body></html>"""

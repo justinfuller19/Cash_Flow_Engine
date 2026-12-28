@@ -348,4 +348,13 @@ Historical weekly/buffer phases above remain for project history only. The pay-p
 - [x] Recommend extra debt payments from available cash after obligations, reserves, and savings. Show configurable interest and payoff estimates.
 - [x] Preserve legacy auto-posted entries as unconfirmed ledger history and verify the v30 migration on synthetic data.
 
-This work is proposed on the protected rolling cash branch. No production upgrade is included.
+The protected rolling cash model was merged in PR #58.
+
+
+## Forecast interface follow-up
+
+- [x] Display current cash, protected cash, the buffer and safe spending separately, with links to review dated shortfalls.
+- [x] Make future-dated and unconfirmed ledger entries identifiable and preserve actual savings and payment reconciliation.
+- [x] Replace legacy prompt sequences with modal editors and explicit forecast-impact and destructive confirmations.
+
+See [the interface verification guide](UI_REFRESH_PROGRESS.md) for the browser scenarios. The financial rules are unchanged.

@@ -193,9 +193,9 @@ def test_weekly_report_page_and_dashboard_summary_are_available(tmp_path, monkey
 
     dashboard = client.get("/")
     assert dashboard.status_code == 200
-    assert 'id="pay-period-summary"' in dashboard.text
+    assert 'id="upcoming"' in dashboard.text
     assert 'href="/pay-periods"' in dashboard.text
-    assert "Pay-period forecast" in dashboard.text
+    assert "View forecast" in dashboard.text
     assert 'id="weekly-category-spending"' not in dashboard.text
     assert 'api("/api/cash-flow/weekly")' not in dashboard.text
 
@@ -306,8 +306,10 @@ def test_dashboard_explains_daily_cash_forecast(tmp_path, monkeypatch):
     client = setup_client(tmp_path, monkeypatch)
     response = client.get("/")
     assert response.status_code == 200
-    assert "/api/cash-flow/pay-periods" in response.text
-    assert "After bills, debt minimums, buffer, and goal plans." in response.text
+    assert 'id="safe-note"' in response.text
+    script = client.get("/ui/dashboard.js").text
+    assert "/api/cash-flow/pay-periods" in script
+    assert "Available for spending or extra debt payments." in script
     assert "/pay-periods" in response.text
 
 def test_household_financial_week_start_defaults_to_friday_and_is_editable(tmp_path, monkeypatch):

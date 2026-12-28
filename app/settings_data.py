@@ -110,7 +110,7 @@ label{display:block;font-size:.92rem;font-weight:700;margin:14px 0 6px}
 input{width:100%;padding:11px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}
 .warning{background:#fff7ed;color:#9a3412;padding:13px;border-radius:9px;line-height:1.5}
 .status{padding:12px;border-radius:9px;background:#e0f2fe;color:#075985;margin-top:16px}.error{background:#fee2e2;color:#991b1b}.status[hidden]{display:none}
-</style></head><body><main><a href="/">← Dashboard</a><h1>Settings & Data</h1>
+</style></head><body><main><h1>Settings &amp; Data</h1>
 <p class="muted">Back up your household data or reset the financial records while keeping CashFlow Engine installed and ready for a fresh setup.</p>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <section class="card"><h2>Back up your database</h2>
@@ -122,55 +122,79 @@ input{width:100%;padding:11px;border:1px solid #cbd5e1;border-radius:8px;font:in
 <section class="card"><h2>Update application</h2>
 <p class="muted">Install the latest version merged into the main branch. The updater creates a safety backup, downloads the update, installs dependencies, runs automated tests, and restarts CashFlow Engine. The page may briefly disconnect during the restart.</p>
 <p class="warning">Only update when you are ready for a short interruption. If the update fails, the updater attempts to restore the previous code revision. It does not automatically reverse database schema changes; the pre-update backup is retained for recovery. Keep your Raspberry Pi on your trusted home network.</p>
-<form id="update-form"><label for="update-confirmation">Type UPDATE APPLICATION to confirm</label>
-<input id="update-confirmation" name="confirmation_phrase" required autocomplete="off" maxlength="40" placeholder="UPDATE APPLICATION">
-<button id="update-button" type="submit">Back up and update application</button></form>
-<p class="muted">The result and last update status will appear here.</p></section>
+<button id="update-button" type="button">Review application update</button></section>
 <section class="card"><h2>Clear all financial data</h2>
 <div class="warning"><strong>This cannot be undone from the app.</strong> The reset will first create and verify a backup, then delete household members, income sources, bills, debts, savings accounts and goals, transactions, saved payday plans, and checklist items. The shared cash buffer and starting cash will be reset to $0. The database schema, application, and category definitions will remain.</div>
-<form id="reset-form"><label for="confirmation">To confirm, type DELETE ALL DATA exactly</label>
-<input id="confirmation" name="confirmation_phrase" required autocomplete="off" maxlength="40" placeholder="DELETE ALL DATA">
-<p class="muted">The reset will not run if the backup cannot be created.</p>
-<button class="danger" id="reset" type="submit">Back up and clear all data</button></form></section>
+<button class="danger" id="reset" type="button">Review data reset</button></section>
 </main><script>
+const ui=window.CashFlowUI;
 const box=document.getElementById("status");
-function message(text,error=false){box.textContent=text;box.className="status"+(error?" error":"");box.hidden=false;}
-async function jsonApi(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:"The request failed.");return d;}
+function message(text,error=false){ui.feedback(box,text,error);}
+function typedDialog(options,trigger){
+ const phrase=options.phrase;
+ return ui.dialog({
+  title:options.title, description:options.description,
+  fields:[{name:"phrase", label:"Type " + phrase + " exactly", required:true, full:true,
+    maxLength:40, autocomplete:"off", parse:value=>value}],
+  submitLabel:options.submitLabel, destructive:options.destructive,
+  onSubmit:values=>{
+   if(values.phrase!==phrase)throw Error("The confirmation phrase must match exactly.");
+   return ui.request(options.endpoint,{method:"POST",data:{confirmation_phrase:values.phrase}});
+  }
+ },trigger);
+}
 document.getElementById("backup").addEventListener("click",async()=>{const button=document.getElementById("backup");button.disabled=true;try{const response=await fetch("/api/settings-data/backup");if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(data.detail||"Could not create backup.");}const blob=await response.blob();const disposition=response.headers.get("content-disposition")||"";const match=disposition.match(/filename="?([^";]+)"?/i);const filename=match?match[1]:"cashflow-backup.db";const url=URL.createObjectURL(blob);const link=document.createElement("a");link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);message("Backup created and downloaded: "+filename);}catch(e){message(e.message,true);}finally{button.disabled=false;}});
-document.getElementById("reset-form").addEventListener("submit",async(e)=>{e.preventDefault();if(document.getElementById("confirmation").value!=="DELETE ALL DATA"){message("The confirmation phrase must match exactly.",true);return;}if(!confirm("This will delete the household financial records. A verified backup is created first. Continue?"))return;const button=document.getElementById("reset");button.disabled=true;try{const result=await jsonApi("/api/settings-data/clear-all-data",{method:"POST",body:JSON.stringify({confirmation_phrase:document.getElementById("confirmation").value})});document.getElementById("confirmation").value="";const total=Object.values(result.deleted_records).reduce((sum,count)=>sum+count,0);message("All financial data was cleared. "+total+" records removed. Safety backup: "+result.backup_file+". Category definitions were kept.");}catch(err){message(err.message,true);}finally{button.disabled=false;}});
-document.getElementById("update-form").addEventListener("submit",async(e)=>{
-  e.preventDefault();
-  const confirmation=document.getElementById("update-confirmation");
-  if(confirmation.value!=="UPDATE APPLICATION"){message("The confirmation phrase must match exactly.",true);return;}
-  if(!confirm("CashFlow Engine will create a backup, update the application, run tests, and restart. The app may be unavailable briefly. Continue?"))return;
-  const button=document.getElementById("update-button");button.disabled=true;
-  let sawActiveStatus=false;
-  try{
-    const accepted=await jsonApi("/api/settings-data/update-application",{method:"POST",body:JSON.stringify({confirmation_phrase:confirmation.value})});
-    confirmation.value="";
-    message(accepted.message||"Update requested. Waiting for status…");
-    for(let attempt=0;attempt<450;attempt++){
-      await new Promise(resolve=>setTimeout(resolve,2000));
-      try{
-        const status=await jsonApi("/api/settings-data/update-status");
-        if(status.state==="running"||status.state==="queued"){
-          sawActiveStatus=true;
-          message(status.message||"Update in progress. Please keep this page open.");
-        }
-        // Do not mistake a previous run's completed/failed status for this request.
-        if(sawActiveStatus&&["completed","failed"].includes(status.state)){
-          message(status.message||("Update "+status.state+"."),status.state==="failed");
-          button.disabled=false;return;
-        }
-      }catch(_statusError){message("The app is restarting. Waiting for it to return…");}
+document.getElementById("reset").addEventListener("click",async event=>{
+ const result=await typedDialog({
+  title:"Clear household financial data?",
+  description:"The app creates and verifies a backup first, then removes your household’s financial records. This cannot be undone in the app.",
+  phrase:"DELETE ALL DATA", endpoint:"/api/settings-data/clear-all-data",
+  submitLabel:"Back up and clear data", destructive:true
+ },event.currentTarget);
+ if(result){
+  const total=Object.values(result.deleted_records).reduce((sum,count)=>sum+count,0);
+  message("Financial data cleared. "+total+" records removed. Safety backup: "+result.backup_file+".");
+ }
+});
+const updateButton=document.getElementById("update-button");
+let monitoring=false;
+updateButton.addEventListener("click",async()=>{
+ if(monitoring)return;
+ const requestTime=Date.now();
+ const accepted=await typedDialog({
+  title:"Back up and update CashFlow Engine?",
+  description:"The updater creates a safety backup and restarts the app. The app may be unavailable briefly.",
+  phrase:"UPDATE APPLICATION",endpoint:"/api/settings-data/update-application",submitLabel:"Back up and update"
+ },updateButton);
+ if(!accepted)return;
+ monitoring=true;
+ updateButton.disabled=true;
+ let sawActiveStatus=false;
+ try{
+  message(accepted.message||"Update requested. Waiting for status…");
+  for(let attempt=0;attempt<450;attempt++){
+   await new Promise(resolve=>setTimeout(resolve,2000));
+   try{
+    const status=await ui.request("/api/settings-data/update-status");
+    if(["queued","running"].includes(status.state)){
+     sawActiveStatus=true;
+     message(status.message||"Update in progress.");
     }
-    message("The update is taking longer than expected. Check the Settings & Data page again or inspect the Pi service logs.");
-  }catch(err){message(err.message,true);}
-  finally{button.disabled=false;}
+    if(["completed","failed"].includes(status.state)&&(sawActiveStatus||Date.parse(status.updated_at)>=requestTime)){
+     message(status.message||("Update "+status.state+"."),status.state==="failed");
+     return;
+    }
+   }catch(_error){message("The app is restarting. Waiting for it to return…");}
+  }
+  message("The update is taking longer than expected. Check this page again or review the Pi service logs.");
+ }finally{
+  updateButton.disabled=false;
+  monitoring=false;
+ }
 });
 async function showPreviousUpdateStatus(){
   try{
-    const status=await jsonApi("/api/settings-data/update-status");
+    const status=await ui.request("/api/settings-data/update-status");
     if(status.state!=="idle")message((status.message||"")+" (Status: "+status.state+").",status.state==="failed");
   }catch(_error){}
 }

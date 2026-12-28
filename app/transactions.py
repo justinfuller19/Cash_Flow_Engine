@@ -782,91 +782,30 @@ def delete_transaction(transaction_id: int):
 def transactions_page():
     return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Transactions · CashFlow Engine</title>
+<title>Activity · CashFlow Engine</title>
 <style>
-:root{font-family:system-ui,sans-serif;color:#172033;background:#f3f6fa}*{box-sizing:border-box}
-body{margin:0;padding:24px 14px 48px}main{max-width:1100px;margin:auto}a{color:#0e7490;font-weight:650;text-decoration:none}
-h1{color:#155e75;margin:8px 0}.muted{color:#5c687a;line-height:1.5}
-.card{background:white;padding:22px;border-radius:16px;box-shadow:0 8px 28px #172b4d0d;margin-top:18px}
-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px;align-items:end}
-label{display:block;font-size:.9rem;font-weight:650;margin-bottom:5px}input,select{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;background:white}
-button{border:0;border-radius:8px;padding:10px 12px;background:#0e7490;color:white;font-weight:700;cursor:pointer}.edit{background:#475569}
-.status{padding:12px;border-radius:9px;background:#e0f2fe;color:#075985}.error{background:#fee2e2;color:#991b1b}.status[hidden]{display:none}
-.list{padding:0;list-style:none}.list li{padding:13px 0;border-top:1px solid #e2e8f0;overflow-wrap:anywhere}
-.title{font-weight:700}.detail{color:#5c687a;font-size:.9rem;margin-top:4px}.positive{color:#166534}.negative{color:#b91c1c}
-</style></head><body><main><a href="/">← Dashboard</a> · <a href="/categories">Manage Categories</a><h1>Transactions</h1>
-<p class="muted">Record cash received or spent. Link a paycheck, bill, or debt payment to reconcile it with the forecast. Use Savings to record a goal contribution. Legacy scheduled entries count as actual cash only after you confirm them.</p>
-<div id="status" class="status" role="status" aria-live="polite" hidden></div>
-<section class="card"><h2>Add a transaction</h2><form id="transaction-form">
-<div><label for="tx-date">Date</label><input id="tx-date" name="transaction_date" type="date" required></div>
-<div><label for="tx-type">Type</label><select id="tx-type" name="transaction_type"><option value="expense">Expense</option><option value="income">Income</option><option value="transfer">Transfer</option></select></div>
-<div><label for="tx-amount">Amount ($)</label><input id="tx-amount" name="amount" type="number" min="0.01" step="0.01" required></div>
-<div><label for="tx-category">Category</label><select id="tx-category" name="category" required></select></div>
-<div><label for="tx-linked">Scheduled item (optional)</label><select id="tx-linked" name="linked_obligation"><option value="">Not linked</option></select></div>
-<div id="extra-principal" hidden><label><input style="width:auto" type="checkbox" name="extra_debt_payment"> Extra principal only (keep the scheduled minimum)</label></div>
-<div><label for="tx-description">Description</label><input id="tx-description" name="description" maxlength="200" required placeholder="Grocery store, paycheck"></div>
-<div><label for="tx-account">Account (optional)</label><input id="tx-account" name="account_name" maxlength="120" placeholder="Checking, Visa"></div>
-<div><label for="tx-notes">Notes (optional)</label><input id="tx-notes" name="notes" maxlength="1000"></div>
-<div><button type="submit">Save transaction</button></div>
-</form></section>
-<section class="card"><h2>Debt-payment matches to review</h2><p class="muted">Suggestions are based on transaction description/category, account, amount, and proximity to a debt due date. Nothing is linked until you confirm it.</p><ul id="debt-suggestions" class="list"><li>Checking for possible matches…</li></ul></section>
-<section class="card"><h2>Recent transactions</h2><ul id="transactions" class="list"><li>Loading transactions…</li></ul></section>
-</main><script>
-const box=document.getElementById("status");
-function message(text,error=false){box.textContent=text;box.classList.toggle("error",error);box.hidden=false;}
-function dollars(cents){const sign=cents<0?"−":"";return sign+new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(Math.abs(cents)/100);}
-function cents(value){const n=Number(value);if(!Number.isFinite(n)||n<=0)throw Error("Enter an amount greater than zero.");return Math.round((n+Number.EPSILON)*100);}
-async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok){const error=new Error(typeof d.detail==="string"?d.detail:(d.detail?.message||"Please check your entries."));error.status=r.status;error.data=d.detail;throw error;}return d;}
-async function saveTransaction(url,method,payload){
- const send=()=>api(url,{method,body:JSON.stringify(payload)});
- try{await send();return true;}catch(err){
-  if(err.status!==409||!err.data?.underfunded_bills)throw err;
-  const bills=err.data.underfunded_bills.map(b=>b.name+" due "+b.due_date+": "+dollars(b.unfunded_cents)+" short");
-  const excess=Number(err.data.exceeds_max_spendable_cents||0);
-  const warning=[err.message,...bills,...(excess?[dollars(excess)+" additional cash shortfall."]:[])].join("\\n");
-  if(!confirm(warning+"\\n\\nSave the transaction anyway?")){message("Transaction left as it was.");return false;}
-  payload.confirm_reserved_bill_impact=true;
-  await send();return true;
- }
-}
-function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=txt;return n;}
-async function refreshDebtSuggestions(){const root=document.getElementById("debt-suggestions");root.replaceChildren();const rows=await api("/api/debt-payment-suggestions");if(!rows.length){root.appendChild(el("li","muted","No possible debt-payment matches need review."));return;}
-for(const row of rows){const li=el("li","");li.appendChild(el("div","title",row.description+" · "+dollars(row.amount_cents)+" → "+row.debt_name));li.appendChild(el("div","detail","Transaction "+row.transaction_date+" · suggested due date "+row.due_date+" · "+(row.confidence==="high"?"Description/account name match":"Needs careful review")));li.appendChild(el("div","detail",row.reason));const confirm=el("button","", "Confirm match");confirm.type="button";confirm.addEventListener("click",async()=>{confirm.disabled=true;try{await api("/api/debt-payment-suggestions/"+row.id+"/confirm",{method:"POST"});await refresh();message("Transaction linked to "+row.debt_name+".");}catch(e){message(e.message,true);confirm.disabled=false;}});li.appendChild(confirm);const dismiss=el("button","edit","Dismiss");dismiss.type="button";dismiss.style.marginLeft="8px";dismiss.addEventListener("click",async()=>{dismiss.disabled=true;try{await api("/api/debt-payment-suggestions/"+row.id+"/dismiss",{method:"POST"});await refreshDebtSuggestions();message("Suggestion dismissed. It will not reappear unless transaction data changes.");}catch(e){message(e.message,true);dismiss.disabled=false;}});li.appendChild(dismiss);root.appendChild(li);}}
-async function refresh(){await refreshDebtSuggestions();const rows=await api("/api/transactions");const list=document.getElementById("transactions");list.replaceChildren();if(!rows.length){list.appendChild(el("li","muted","No transactions recorded yet."));return;}
-for(const row of rows){const li=el("li","");li.appendChild(el("div","title",row.description+" · "+dollars(row.amount_cents)));li.appendChild(el("div","detail",row.transaction_date+" · "+row.transaction_type+" · "+row.category+(row.linked_obligation_type?" · linked "+row.linked_obligation_type+" #"+row.linked_obligation_id:"")+(row.account_name?" · "+row.account_name:"")+(row.notes?" · "+row.notes:"")));
-if(row.is_unconfirmed_schedule){
- li.appendChild(el("div","detail","Legacy scheduled entry · awaiting confirmation"));
- const accept=el("button","","Confirm actual");
- accept.type="button";
- accept.addEventListener("click",async()=>{
-  if(!confirm("Confirm this amount and date match actual account activity?"))return;
-  try{if(await saveTransaction("/api/transactions/"+row.id,"PATCH",{confirm_scheduled_entry:true})){await refresh();message("Actual transaction confirmed.");}}
-  catch(e){message(e.message,true);}
- });
- li.appendChild(accept);
-}
-const edit=el("button","edit","Edit");edit.type="button";edit.addEventListener("click",async()=>{const description=prompt("Description:",row.description);if(description===null)return;const transactionType=prompt("Type (income, expense, transfer):",row.transaction_type);if(transactionType===null)return;const category=prompt("Category:",row.category);if(category===null)return;const link=prompt("Scheduled item link (blank, or income:ID, bill:ID, debt:ID):",row.linked_obligation_type?row.linked_obligation_type+":"+row.linked_obligation_id:"");if(link===null)return;const amount=prompt("Amount in dollars (use a positive amount; type controls classification):",Math.abs(row.amount_cents/100).toFixed(2));if(amount===null)return;const txDate=prompt("Date YYYY-MM-DD:",row.transaction_date);if(txDate===null)return;const account=prompt("Account (blank to clear):",row.account_name||"");if(account===null)return;const notes=prompt("Notes (blank to clear):",row.notes||"");if(notes===null)return;try{const n=Number(amount);if(!Number.isFinite(n))throw Error("Enter a valid amount.");if(!["income","expense","transfer"].includes(transactionType))throw Error("Type must be income, expense, or transfer.");const linkParts=link.trim()?link.trim().split(":"):[];if(linkParts.length&&(linkParts.length!==2||!["income","bill","debt"].includes(linkParts[0])||!Number.isInteger(Number(linkParts[1]))||Number(linkParts[1])<1))throw Error("Link must be blank or use income:ID, bill:ID, or debt:ID.");if(!await saveTransaction("/api/transactions/"+row.id,"PATCH",{description,category,transaction_type:transactionType,linked_obligation_type:linkParts[0]||null,linked_obligation_id:linkParts.length?Number(linkParts[1]):null,extra_debt_payment:linkParts[0]==="debt"&&row.extra_debt_payment,amount_cents:Math.round(n*100)*(transactionType==="expense"?-1:1),transaction_date:txDate,account_name:account||null,notes:notes||null}))return;await refresh();message("Transaction updated.");}catch(e){message(e.message,true);}});li.appendChild(edit);
-const remove=el("button","edit","Delete");remove.type="button";remove.addEventListener("click",async()=>{if(!confirm("Permanently delete transaction "+row.description+"?"))return;remove.disabled=true;try{await api("/api/transactions/"+row.id,{method:"DELETE"});await refresh();message("Transaction deleted.");}catch(e){message(e.message,true);remove.disabled=false;}});li.appendChild(remove);list.appendChild(li);}}
-async function loadCategories(){const type=document.getElementById("tx-type").value;const categories=await api("/api/categories?transaction_type="+encodeURIComponent(type));const select=document.getElementById("tx-category");select.replaceChildren();for(const category of categories){const option=document.createElement("option");option.value=category.name;option.textContent=category.name.split(" ").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(" ");select.appendChild(option);}if(!categories.length)select.appendChild(new Option("Add a category first",""));await loadScheduledItems(type);}
-async function loadScheduledItems(type){const select=document.getElementById("tx-linked");select.replaceChildren();select.appendChild(new Option("Not linked",""));if(type==="income"){const rows=await api("/api/income-sources");for(const row of rows.filter(x=>x.active)){select.appendChild(new Option("Income: "+row.name,"income:"+row.id));}}else if(type==="expense"){const [bills,debts]=await Promise.all([api("/api/bills"),api("/api/debts")]);for(const row of bills.filter(x=>x.active))select.appendChild(new Option("Bill: "+row.name,"bill:"+row.id));for(const row of debts.filter(x=>x.active))select.appendChild(new Option("Debt: "+row.name,"debt:"+row.id));}}
-const linked=document.getElementById("tx-linked");
-function updateExtraPrincipal(){document.getElementById("extra-principal").hidden=!linked.value.startsWith("debt:");}
-linked.addEventListener("change",updateExtraPrincipal);
-document.getElementById("tx-type").addEventListener("change",()=>loadCategories().then(updateExtraPrincipal).catch(e=>message(e.message,true)));
-document.getElementById("transaction-form").addEventListener("submit",async(e)=>{e.preventDefault();const f=e.currentTarget;const b=f.querySelector("button");b.disabled=true;try{let amount=cents(f.elements.amount.value);const transactionType=f.elements.transaction_type.value;if(transactionType==="expense")amount=-amount;const linkValue=f.elements.linked_obligation.value;const linkParts=linkValue?linkValue.split(":"):[];const payload={transaction_date:f.elements.transaction_date.value,transaction_type:transactionType,category:f.elements.category.value,linked_obligation_type:linkParts[0]||null,linked_obligation_id:linkParts.length?Number(linkParts[1]):null,description:f.elements.description.value.trim(),extra_debt_payment:linkParts[0]==="debt"&&f.elements.extra_debt_payment.checked,amount_cents:amount,account_name:f.elements.account_name.value.trim()||null,notes:f.elements.notes.value.trim()||null};if(!await saveTransaction("/api/transactions","POST",payload))return;f.reset();f.elements.transaction_date.value=new Date().toISOString().slice(0,10);await loadCategories();await refresh();message("Transaction saved.");}catch(err){message(err.message,true);}finally{b.disabled=false;}});
-document.getElementById("tx-date").value=new Date().toISOString().slice(0,10);
-async function initialize(){
- await loadCategories();
- const params=new URLSearchParams(location.search);
- const debt=Number(params.get("extra_debt")), amount=Number(params.get("amount"));
- if(debt>0&&amount>0&&Array.from(linked.options).some(option=>option.value==="debt:"+debt)){
-  linked.value="debt:"+debt;
-  document.getElementById("tx-amount").value=(amount/100).toFixed(2);
-  document.getElementById("tx-description").value="Extra debt payment";
-  document.getElementById("transaction-form").elements.extra_debt_payment.checked=true;
- }
- updateExtraPrincipal();
- await refresh();
-}
-initialize().catch(e=>message("Could not load transactions: "+e.message,true));
-</script></body></html>"""
+body{padding:24px 16px 48px}main{max-width:1040px}
+.activity-page>section{margin-top:16px}.activity-page p{line-height:1.55}
+.activity-page .status{padding:12px;margin:14px 0}
+.activity-filters{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.activity-filters button[aria-pressed=true]{background:#e5f4f1;color:#10534c;border-color:#88bfb3}
+.activity-list{list-style:none;padding:0;margin:0}
+.activity-list li{padding:13px 0;border-top:1px solid #dceaea;overflow-wrap:anywhere}
+.activity-row-head{display:flex;justify-content:space-between;gap:12px}
+.activity-row-head strong:last-child{flex:none;font-variant-numeric:tabular-nums}
+.activity-row .cfe-actions{margin-top:9px}.activity-row .muted{font-size:.9rem}
+.activity-note{margin:5px 0}.positive{color:#17654e}.negative{color:#8a3640}
+</style></head><body><main class="activity-page">
+<header class="cfe-section-header"><div><h1>Activity</h1><p class="muted">Review cash movements and reconcile scheduled items.</p></div>
+<button type="button" id="add-transaction">Record transaction</button></header>
+<div id="status" class="status" role="status" hidden></div>
+<section id="payment-matches" class="card" hidden>
+<h2>Payment matches to review</h2><ul id="match-list" class="activity-list"></ul></section>
+<section class="card"><div class="cfe-section-header"><h2>Transactions</h2><a href="/categories">Manage categories</a></div>
+<div class="activity-filters" role="group" aria-label="Show transactions">
+<button class="cfe-secondary" type="button" data-filter="recorded" aria-pressed="true">Recorded</button>
+<button class="cfe-secondary" type="button" data-filter="future" aria-pressed="false">Future-dated</button>
+<button class="cfe-secondary" type="button" data-filter="review" aria-pressed="false">Needs confirmation</button>
+</div>
+<ul id="transactions" class="activity-list" aria-live="polite"><li>Loading transactions…</li></ul>
+</section></main><script src="/ui/transactions.js"></script></body></html>"""
