@@ -102,11 +102,12 @@ def _match_paychecks(occurrences: list[dict], transactions: list[dict]) -> dict[
     for tx in transactions:
         tx_day = _as_date(tx["transaction_date"])
         description = (tx.get("description") or "").lower()
-        matching = [item for item in occurrences if abs((item["date"] - tx_day).days) <= 2]
         if tx["linked_obligation_type"] == "income":
-            eligible = [item for item in matching if item["income_source_id"] == tx["linked_obligation_id"]]
+            eligible = [item for item in occurrences if item["income_source_id"] == tx["linked_obligation_id"]
+                        and abs((item["date"] - tx_day).days) <= 7]
         elif tx["linked_obligation_type"] is None:
-            same_amount = [item for item in matching if item["amount_cents"] == tx["amount_cents"]]
+            same_amount = [item for item in occurrences if item["amount_cents"] == tx["amount_cents"]
+                           and abs((item["date"] - tx_day).days) <= 2]
             eligible = [item for item in same_amount if item["name"].strip().lower() in description]
             if not eligible and "paycheck" in description and len(same_amount) == 1:
                 eligible = same_amount
@@ -135,11 +136,14 @@ def _bill_paid_by_occurrence(bill, due_dates, transactions, today):
         if tx["linked_obligation_type"] != "bill" or tx["linked_obligation_id"] != bill["id"]:
             continue
         paid_on = _as_date(tx["transaction_date"])
-        nearest = min(
-            (due for due in due_dates if -max(7, flex) <= (paid_on - due).days <= flex),
-            key=lambda due: (abs((paid_on - due).days), due),
-            default=None,
-        )
+        # The user explicitly linked this expense. Prefer the nearest date
+        # within the normal window, then an older occurrence for late
+        # payments outside the window. Never credit two occurrences.
+        distance = lambda due: (abs((paid_on - due).days), due)
+        nearby = (due for due in due_dates if abs((paid_on - due).days) <= max(7, flex))
+        nearest = min(nearby, key=distance, default=None)
+        if nearest is None:
+            nearest = max((due for due in due_dates if due <= paid_on), default=None)
         if nearest is not None:
             amount = abs(tx["amount_cents"])
             paid[nearest][0 if paid_on <= today else 1] += amount
@@ -227,7 +231,7 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
             if (today <= day < next_payday) or (end_date and day > end_date):
                 continue
             payday_dates.add(day)
-            if day < today - timedelta(days=4):
+            if day < today - timedelta(days=14):
                 continue
             text_day = day.isoformat()
             amount = next((row["amount_cents"] for row in overrides
@@ -255,7 +259,7 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
     receipts = [dict(row) for row in db.execute(
         """SELECT * FROM transactions WHERE transaction_type = 'income' AND is_unconfirmed_schedule = 0
            AND transaction_date BETWEEN ? AND ?""",
-        ((today - timedelta(days=4)).isoformat(), horizon_end.isoformat()),
+        ((today - timedelta(days=7)).isoformat(), horizon_end.isoformat()),
     )]
     matches = _match_paychecks(incomes, receipts)
     replaced = {(item["income_source_id"], item["date"]) for item in matches.values()}
@@ -282,7 +286,7 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
     bill_transactions = [dict(row) for row in db.execute(
         """SELECT * FROM transactions WHERE linked_obligation_type = 'bill' AND is_unconfirmed_schedule = 0
            AND transaction_type = 'expense' AND transaction_date BETWEEN ? AND ?""",
-        (_shift_days(obligation_start, -31).isoformat(), horizon_end.isoformat()),
+        (_shift_days(obligation_start, -366).isoformat(), horizon_end.isoformat()),
     )]
     for bill in bills:
         first_due = _as_date(bill["next_due_date"])
@@ -293,7 +297,7 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
         if bill_anchor is None:
             continue
         due_dates = occurrences_around(
-            bill_anchor, bill["frequency"], _shift_days(obligation_start, -62), horizon_end + timedelta(days=31)
+            bill_anchor, bill["frequency"], _shift_days(obligation_start, -366), horizon_end + timedelta(days=31)
         )
         if day_of_month and bill["frequency"] in {
             "monthly", "every_two_months", "quarterly", "every_three_months",

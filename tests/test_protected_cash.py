@@ -271,3 +271,29 @@ def test_two_late_payments_cannot_both_rely_on_same_due_date_cash(client):
     report = forecast(client)
     assert [(item["name"], item["shortfall_cents"]) for item in report["bill_shortfalls"]] == [("Second bill", 6000)]
     assert report["periods"][-1]["projected_ending_cash_cents"] == 14000
+
+
+def test_linked_late_bill_replaces_overdue_occurrence_with_default_settings(client):
+    today = date.today()
+    snapshot(client, today - timedelta(days=2), 25000)
+    item = save(client, "POST", "/api/bills", name="Already paid late", amount_cents=10000,
+                next_due_date=(today - timedelta(days=1)).isoformat(), frequency="monthly")
+    ledger(client, today, -10000, linked_obligation_type="bill", linked_obligation_id=item["id"],
+           confirm_reserved_bill_impact=True)
+    report = forecast(client)
+    overdue, following = report["periods"][0]["bills"][:2]
+    assert report["current_cash_cents"] == 15000
+    assert (overdue["paid_amount_cents"], overdue["amount_cents"]) == (10000, 0)
+    assert (following["paid_amount_cents"], following["amount_cents"]) == (0, 10000)
+
+
+def test_early_explicit_paycheck_more_than_two_days_replaces_expected_amount(client):
+    today = date.today()
+    snapshot(client, today - timedelta(days=1), 5000)
+    source = paycheck(client, today + timedelta(days=3), 50000, frequency="weekly")
+    ledger(client, today, 47000, category="paychecks", linked_obligation_type="income",
+           linked_obligation_id=source["id"])
+    report = forecast(client)
+    assert report["current_cash_cents"] == 52000
+    first_future = next(p for p in report["periods"] if p["start_date"] == (today + timedelta(days=3)).isoformat())
+    assert first_future["income_cents"] == 0
