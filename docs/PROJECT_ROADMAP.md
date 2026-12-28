@@ -4,13 +4,13 @@ This document is the long-term implementation outline for CashFlow Engine. It de
 
 ## Product goal
 
-Build a reliable, self-hosted household cash-flow manager for Raspberry Pi OS. The current product direction is a rolling three-month forecast organized into household pay periods. Paychecks within a configurable calendar-day window (default 2) are grouped against the first payday in each group; each period starts on the group's last payday. Bills, savings, and planned debt payments are reserved once. The user-set end-of-period cash target is a soft goal, not a protected buffer or reservation, and may be spent. See docs/PAY_PERIOD_FORECAST_SPEC.md for the authoritative financial rules.
+The rolling pay-period forecast is the planning source of truth. It groups close paychecks against the first payday, protects dated obligations and the minimum period-end buffer, funds feasible savings, and recommends extra debt payments from remaining safe cash. The [pay-period forecast specification](PAY_PERIOD_FORECAST_SPEC.md) defines these rules.
 
-The app is a planning and internal ledger tool. It must never initiate external money movement. The current specification permits internal auto-posting of scheduled income and bills, but these entries must be editable and undoable and must not imply that a bank transaction occurred.
+The app records household activity and estimates future cash. It never initiates external money movement. Forecasts do not create actual ledger entries.
 
 ## Current foundation
 
-**Current direction:** The former weekly mandatory-buffer model is historical. New forecast work must follow docs/PAY_PERIOD_FORECAST_SPEC.md; do not use legacy buffer fields as an active reservation.
+**Current direction:** The dated pay-period forecast supersedes the historical weekly workflow. It uses the existing period-end setting as the protected household buffer.
 
 
 - [x] Pure Python allocation engine using integer cents.
@@ -24,7 +24,7 @@ The current state of the repository and merged code is authoritative. Check open
 
 ## Milestones
 
-> **Historical sections:** Milestones 1–11 below document earlier iterations and are retained for project history. Their weekly/buffer/payday-allocation assumptions are not active requirements. The current product state and authoritative rules are recorded in the pay-period forecast section at the end of this document.
+> **Historical sections:** Milestones 1–11 below document earlier iterations and are retained for project history. Their weekly and single-payday allocation assumptions are historical. The current product state and authoritative rules are recorded in the pay-period forecast section at the end of this document.
 
 
 ### Milestone 1 — Core allocation engine
@@ -281,3 +281,7 @@ The shared theme is now light-only regardless of the device's dark-mode preferen
 ## Pay-period accuracy follow-up
 
 The forecast reconciles early paychecks once, keeps partial bills and card payments visible, and uses the full savings deadline to calculate each period's planned contribution. Automatic ledger entries can be undone from Transactions. The dashboard shows remaining bills and the next period, and the forecast uses expandable pay-period cards with a printable breakdown.
+
+## Protected rolling cash update
+
+The owner-approved rules in [the pay-period specification](PAY_PERIOD_FORECAST_SPEC.md) supersede the historical soft-target and automatic-posting sections above. This change is proposed in the protected rolling cash PR.

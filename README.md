@@ -2,21 +2,21 @@
 
 > **Project roadmap:** See [docs/PROJECT_ROADMAP.md](docs/PROJECT_ROADMAP.md) for the planned milestones and [AGENTS.md](AGENTS.md) for instructions to coding agents. New work should follow that roadmap unless the project owner directs otherwise.
 
-A lightweight, self-hosted household cash-flow manager designed to run on Raspberry Pi OS. The rolling three-month pay-period forecast is the source of truth for planning; household setup and recorded activity are stored in SQLite.
+A lightweight, self-hosted household cash-flow manager designed to run on Raspberry Pi OS. The rolling pay-period forecast is the source of truth for planning; household setup and recorded activity are stored in SQLite.
 
 ## Current milestone
 
-- Rolling three-month pay-period forecast using integer cents, fixed-anchor paycheck grouping, and a soft end-of-period cash target.
+- Rolling pay-period forecast using integer cents, fixed-anchor paycheck grouping, due-date funding checks, and a protected period-end cash buffer.
 - FastAPI app with a health check and interactive API docs at `/docs`.
 - SQLite database initialized automatically at app startup.
-- Browser-based Household Setup page for household members, income sources, and a confirmed starting-cash snapshot.
+- Browser-based Household Setup page for household members, income sources, and a dated current cash snapshot.
 - Browser-based Bills & Debt page for recurring bills, credit-card balances, APRs, minimum payments, and due dates.
 - Browser-based Savings Goals page with fixed per-pay-period contributions, optional deadlines, actual contribution recording, and a rolling forecast that recalculates deadline contributions across remaining pay periods.
 - Action checklist for reviewing upcoming obligations and recording actual amounts and dates. The old planner URL redirects to the checklist; historical payday plans remain available read-only through the API.
-- Live dashboard for current cash, reserved cash, maximum spendable, pay-period warnings, upcoming paydays, bills, debt minimums, and savings progress.
+- Live dashboard for current cash, cash to keep, safe spending, optional extra debt payments, due-date and buffer warnings, upcoming paydays, bills, debt minimums, and savings progress.
 - Manual transaction ledger with typed income, expense, and transfer entries, user-managed categories, safe category renaming/deletion, and optional links to scheduled income, bills, and debt payments for reconciliation.
-- Dedicated `/pay-periods` report for the rolling three-month forecast, including pay-period income, bills, savings, debt payments, projected ending cash, carry-over, warnings, and a printable PDF layout. The former `/weekly` page redirects here.
-- No separate safe-surplus allocation workflow: the forecast calculates spendable cash directly, and actual expenses, debt payments, and savings contributions are recorded in their respective workflows.
+- Dedicated `/pay-periods` report for the rolling forecast with an initial three-month view, including pay-period income, bills, savings, debt payments, projected ending cash, carry-over, warnings, and a printable PDF layout. The former `/weekly` page redirects here.
+- Extra debt recommendations use the same safe cash as discretionary spending. Record actual payments from their respective workflows.
 - Record actual debt payments and savings contributions directly in the ledger and update the corresponding debt or savings balance. The legacy allocation table remains as internal bookkeeping for recorded savings-contribution history; old planned allocations no longer reserve cash or affect forecasts.
 - Settings & Data page with a downloadable database backup and a typed, backup-first Clear All Data workflow that preserves the application schema and category definitions.
 - Optional SMTP email delivery for upcoming bill/debt reminders and projected cash shortfall alerts.
@@ -74,16 +74,16 @@ The database file is excluded from Git by `.gitignore`. Back it up regularly and
 - `GET /api/people` — list household members.
 - `POST /api/people` — create a household member.
 - `PATCH /api/people/{id}` — edit a household member's name or `active` flag (deactivate instead of deleting).
-- `GET /api/household/settings` — read the confirmed starting cash balance and financial week start.
-- `PATCH /api/household/settings` — update the confirmed starting cash balance or financial week start.
+- `GET /api/household/settings` — read the cash snapshot, period-end buffer, and debt order settings.
+- `PATCH /api/household/settings` — update the dated cash snapshot or forecast settings.
 - `GET /api/income-sources` — list saved income sources.
 - `POST /api/income-sources` — create an income source linked to a household member.
 - `GET/POST /api/bills` and `PATCH /api/bills/{id}` — manage recurring bills and deactivate/reactivate them.
 - `GET/POST /api/debts` and `PATCH /api/debts/{id}` — manage debt balances, APRs, minimums, due dates, and active status.
 - `GET/POST /api/savings-goals` and `PATCH /api/savings-goals/{id}` — manage savings targets, balances, priority, target dates, and active status.
 - `PATCH /api/income-sources/{id}` — edit an income source or toggle its `active` flag.
-- `GET /api/cash-flow/pay-periods` — calculate the rolling three-month forecast from saved schedules and recorded activity.
-- `GET /pay-periods` — view and print the three-month forecast.
+- `GET /api/cash-flow/pay-periods` — calculate the rolling forecast from saved schedules and recorded activity.
+- `GET /pay-periods` — view and print the forecast and expand later pay periods.
 - `GET /api/plans` and `GET /api/plans/{id}` — read historical payday plans; new legacy single-payday plan generation and preview endpoints return HTTP 410.
 - `GET /api/dashboard` — retrieve upcoming paydays, bills, debts, savings progress, and pending checklist counts.
 - `GET /api/cash-flow/weekly` — retained as an internal compatibility calculation for checklist/reminder workflows; it is not the user-facing forecast.
@@ -95,9 +95,8 @@ Money values use integer cents: `$1,234.56` is `123456`. Income frequency option
 
 ## Current forecast rules
 
-The pay-period forecast groups paychecks within the configured fixed-anchor window (2 calendar days by default) and starts each period on the group's final payday. It reserves scheduled bills, planned savings contributions, and planned debt payments once. The end-of-period target is a soft goal, not a protected buffer or reservation. Max spendable is based on the lowest projected ending cash across the three-month horizon. See [docs/PAY_PERIOD_FORECAST_SPEC.md](docs/PAY_PERIOD_FORECAST_SPEC.md) for the complete rules.
+The forecast groups paychecks within the configured window against the first paycheck (two calendar days by default). Cash rolls across periods. The calculation protects bills and debt minimums on their due dates, the minimum buffer at period ends, and funded savings contributions. The dashboard shows safe cash that can be spent or used for extra debt payments today. Confirm actual activity in Transactions or Savings. See [the pay-period specification](docs/PAY_PERIOD_FORECAST_SPEC.md) for the snapshot, calculation, and reconciliation rules.
 
-Unfunded amounts and forecast assumptions are explicitly shown. This is a planning tool, not a bank connection; it does not initiate external payments or transfers.
 
 ## Raspberry Pi deployment
 
@@ -105,7 +104,7 @@ See [docs/DEPLOY_RASPBERRY_PI.md](docs/DEPLOY_RASPBERRY_PI.md) for the systemd s
 
 ## Current limitations and security
 
-Household members and income sources can be added, edited, and deactivated/reactivated through both the API and the browser setup page. Transactions can be entered manually, but automatic imports and reconciliation against bank activity are not yet implemented. The active forecast plans savings per pay period. Deadline contributions are recalculated across remaining pay periods; ongoing goals use a fixed per-period contribution. The former mandatory buffer and safe-surplus allocation workflow are retired. The weekly checklist and daily reminders use the pay-period forecast. The weekly calculation API remains available for compatibility. Irregular income is only forecast for its explicitly saved date. The Raspberry Pi systemd and backup/restore guide is in [docs/DEPLOY_RASPBERRY_PI.md](docs/DEPLOY_RASPBERRY_PI.md). Remote requests are blocked by default. To allow trusted home-network devices without a second login prompt, configure `CASHFLOW_ALLOW_LAN=1`; the household login still protects financial pages. Optional Basic authentication is available via `CASHFLOW_USERNAME` and `CASHFLOW_PASSWORD`. Keep the service on a trusted private network and do not expose it to the public internet.
+Household members and income sources can be added, edited, and deactivated/reactivated through both the API and the browser setup page. Transactions can be entered manually, but automatic imports and reconciliation against bank activity are not yet implemented. The active forecast plans savings per pay period. Deadline contributions are recalculated across remaining pay periods; ongoing goals use a fixed per-period contribution. The period-end buffer is configured under Pay Period Settings. The weekly checklist and daily reminders use the pay-period forecast. The weekly calculation API remains available for compatibility. Irregular income is only forecast for its explicitly saved date. The Raspberry Pi systemd and backup/restore guide is in [docs/DEPLOY_RASPBERRY_PI.md](docs/DEPLOY_RASPBERRY_PI.md). Remote requests are blocked by default. To allow trusted home-network devices without a second login prompt, configure `CASHFLOW_ALLOW_LAN=1`; the household login still protects financial pages. Optional Basic authentication is available via `CASHFLOW_USERNAME` and `CASHFLOW_PASSWORD`. Keep the service on a trusted private network and do not expose it to the public internet.
 
 
 ### Deleting records

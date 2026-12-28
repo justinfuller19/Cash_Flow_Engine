@@ -1,6 +1,5 @@
 """Household dashboard summaries and payday checklist workflows."""
 import sqlite3
-from calendar import monthrange
 from datetime import date, timedelta
 
 from fastapi import APIRouter, HTTPException
@@ -8,7 +7,6 @@ from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 
 from . import database
-from .forecast import occurrences_between
 from .pay_period_forecast import forecast_edit_impact
 from .pay_period_service import build_pay_period_forecast
 from .savings import adjust_savings_contribution, refresh_last_savings_contribution_date
@@ -70,7 +68,7 @@ def _ensure_automatic_checklist(forecast: dict | None = None) -> int:
                     "Record the payment in Transactions and link it to this debt.")
         if period["is_current_period"]:
             for goal in period["savings"]:
-                add("savings", "Save for: " + goal["name"], period["end_date"], goal["amount_cents"],
+                add("savings", "Save for: " + goal["name"], goal["date"], goal["amount_cents"],
                     "Planned contribution for this pay period.", goal_id=goal["goal_id"])
 
     # Saved checklist plans predate signed balances. The forecast keeps the actual cash value.
@@ -160,96 +158,44 @@ def _ensure_automatic_checklist(forecast: dict | None = None) -> int:
     return plan_id
 
 
-def _day_of_month(day: int, start: date) -> date:
-    candidate = date(start.year, start.month, min(day, monthrange(start.year, start.month)[1]))
-    if candidate < start:
-        month_index = start.year * 12 + start.month
-        year, month0 = divmod(month_index, 12)
-        month = month0 + 1
-        candidate = date(year, month, min(day, monthrange(year, month)[1]))
-    return candidate
-
-
 @router.get("/api/dashboard")
 def dashboard_summary():
     with database.connect() as db:
         forecast = build_pay_period_forecast(db)
     automatic_plan_id = _ensure_automatic_checklist(forecast)
-    lowest_cash = min(period["projected_ending_cash_cents"] for period in forecast["periods"])
+    lowest_cash = forecast["lowest_projected_cash_cents"]
     today = date.today()
     next_90 = today + timedelta(days=90)
     next_30 = today + timedelta(days=30)
     with database.connect() as db:
         people_count = db.execute("SELECT COUNT(*) FROM persons WHERE active = 1").fetchone()[0]
 
-        paydays = []
-        rows = db.execute(
-            """SELECT i.id, i.name, i.net_amount_cents, i.frequency, i.next_payday,
-                      i.end_date, p.name AS person_name
-               FROM income_sources i JOIN persons p ON p.id = i.person_id
-               WHERE i.active = 1 AND p.active = 1 ORDER BY i.next_payday, i.id"""
-        ).fetchall()
-        override_rows = db.execute(
-            """SELECT income_source_id, start_date, end_date, amount_cents
-               FROM income_amount_overrides
-               WHERE start_date <= ? AND end_date >= ?
-               ORDER BY start_date, id""",
-            (next_90.isoformat(), today.isoformat()),
-        ).fetchall()
-        overrides_by_source = {}
-        for override in override_rows:
-            overrides_by_source.setdefault(override["income_source_id"], []).append(override)
+        person_names = {row["id"]: row["name"] for row in db.execute("SELECT id, name FROM persons")}
+        paydays_by_source = {}
+        for period in forecast["periods"]:
+            for item in sorted(period["income_items"], key=lambda row: row["date"]):
+                if item["date"] <= next_90.isoformat():
+                    paydays_by_source.setdefault(item["income_source_id"], {
+                        "name": f'{person_names.get(item["person_id"], "Household")} — {item["name"]}',
+                        "amount_cents": item["amount_cents"], "date": item["date"],
+                    })
+        paydays = sorted(paydays_by_source.values(), key=lambda item: (item["date"], item["name"]))
+        bills = sorted(
+            ({"id": item["bill_id"], "name": item["name"], "date": item["due_date"],
+              "amount_cents": item["amount_cents"], "category": item["category"], "autopay": item["autopay"]}
+             for period in forecast["periods"] for item in period["bills"]
+             if item["amount_cents"] and item["due_date"] <= next_30.isoformat()),
+            key=lambda item: (item["date"], item["name"]),
+        )
 
-        for row in rows:
-            dates = occurrences_between(date.fromisoformat(row["next_payday"]), row["frequency"], today, next_90)
-            if row["end_date"]:
-                end_date = date.fromisoformat(row["end_date"])
-                dates = [payday for payday in dates if payday <= end_date]
-            if dates:
-                payday = dates[0]
-                amount_cents = row["net_amount_cents"]
-                payday_iso = payday.isoformat()
-                for override in overrides_by_source.get(row["id"], []):
-                    if override["start_date"] <= payday_iso <= override["end_date"]:
-                        amount_cents = override["amount_cents"]
-                        break
-                paydays.append({
-                    "name": f'{row["person_name"]} — {row["name"]}',
-                    "amount_cents": amount_cents,
-                    "date": payday_iso,
-                })
-        paydays.sort(key=lambda item: (item["date"], item["name"]))
-
-        bills = []
-        rows = db.execute(
-            """SELECT id, name, amount_cents, category, frequency, next_due_date, autopay
-               FROM bills WHERE active = 1 ORDER BY next_due_date, id"""
-        ).fetchall()
-        for row in rows:
-            if not row["next_due_date"]:
-                continue
-            dates = occurrences_between(date.fromisoformat(row["next_due_date"]), row["frequency"], today, next_30)
-            for due in dates:
-                bills.append({
-                    "id": row["id"], "name": row["name"], "amount_cents": row["amount_cents"],
-                    "category": row["category"], "date": due.isoformat(), "autopay": bool(row["autopay"]),
-                })
-        bills.sort(key=lambda item: (item["date"], item["name"]))
-
-        debts = []
-        rows = db.execute(
-            """SELECT id, name, balance_cents, minimum_payment_cents, next_due_date, due_day_of_month
-               FROM credit_cards WHERE active = 1 ORDER BY next_due_date, id"""
-        ).fetchall()
-        for row in rows:
-            anchor = date.fromisoformat(row["next_due_date"]) if row["next_due_date"] else None
-            dates = occurrences_between(anchor, "monthly", today, next_30) if anchor else []
-            due = dates[0] if dates else (_day_of_month(row["due_day_of_month"], today) if row["due_day_of_month"] else None)
-            if due and due <= next_30:
-                debts.append({
-                    "id": row["id"], "name": row["name"], "balance_cents": row["balance_cents"],
-                    "minimum_payment_cents": row["minimum_payment_cents"], "date": due.isoformat(),
-                })
+        debt_balances = {item["debt_id"]: item["current_balance_cents"] for item in forecast["projected_debts"]}
+        debts = [
+            {"id": item["debt_id"], "name": item["debt_name"], "date": item["date"],
+             "minimum_payment_cents": item["amount_cents"], "balance_cents": debt_balances[item["debt_id"]]}
+            for period in forecast["periods"] for item in period["debt_events"]
+            if item["type"] == "payment" and not item["actual"]
+            and item["amount_cents"] and item["date"] <= next_30.isoformat()
+        ]
         debts.sort(key=lambda item: (item["date"], item["name"]))
 
         goals = []
@@ -275,16 +221,16 @@ def dashboard_summary():
         ).fetchall()
         month_start = today.replace(day=1).isoformat()
         month_income = db.execute(
-            "SELECT COALESCE(SUM(amount_cents), 0) FROM transactions WHERE transaction_date >= ? AND transaction_type = 'income' AND amount_cents > 0",
-            (month_start,),
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM transactions WHERE transaction_date BETWEEN ? AND ? AND is_unconfirmed_schedule = 0 AND transaction_type = 'income' AND amount_cents > 0",
+            (month_start, today.isoformat()),
         ).fetchone()[0]
         month_expenses = db.execute(
-            "SELECT COALESCE(SUM(-amount_cents), 0) FROM transactions WHERE transaction_date >= ? AND transaction_type = 'expense' AND amount_cents < 0",
-            (month_start,),
+            "SELECT COALESCE(SUM(-amount_cents), 0) FROM transactions WHERE transaction_date BETWEEN ? AND ? AND is_unconfirmed_schedule = 0 AND transaction_type = 'expense' AND amount_cents < 0",
+            (month_start, today.isoformat()),
         ).fetchone()[0]
         recent_transactions = db.execute(
             """SELECT id, transaction_date, category, transaction_type, description, amount_cents, account_name
-               FROM transactions ORDER BY transaction_date DESC, id DESC LIMIT 5"""
+               FROM transactions WHERE transaction_date <= ? AND is_unconfirmed_schedule = 0 ORDER BY transaction_date DESC, id DESC LIMIT 5""", (today.isoformat(),)
         ).fetchall()
         pending_count = db.execute(
             """SELECT COUNT(*) FROM plan_items

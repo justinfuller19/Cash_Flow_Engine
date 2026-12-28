@@ -130,12 +130,13 @@ def build_daily_digest(today: date, reminder_days: int = 3) -> tuple[str, list[t
                 log_items.append((key, digest))
 
     alert_key = "shortfall:household"
-    lowest_cash = min(period["projected_ending_cash_cents"] for period in report["periods"])
+    lowest_cash = report["lowest_projected_cash_cents"]
     projected_shortfall = max(0, -lowest_cash)
-    bill_shortfalls = report["bill_shortfalls"]
+    bill_shortfalls = report["bill_shortfalls"] + report["debt_shortfalls"]
+    buffer_gap = next((w for w in report["warnings"] if w["type"] == "buffer_shortfall"), None)
     alert = None
-    if projected_shortfall or bill_shortfalls:
-        alert_payload = f"{projected_shortfall}|{bill_shortfalls}"
+    if projected_shortfall or bill_shortfalls or buffer_gap:
+        alert_payload = f"{projected_shortfall}|{bill_shortfalls}|{buffer_gap}"
         alert_hash = _hash(alert_payload)
         if _should_send_changed_item(alert_key, alert_hash, today, repeat_after_days=7):
             alert = alert_hash
@@ -158,10 +159,12 @@ def build_daily_digest(today: date, reminder_days: int = 3) -> tuple[str, list[t
         lines.append("CASH-FLOW WARNING")
         if projected_shortfall:
             lines.append(f"Projected cash shortfall: {_money(projected_shortfall)}")
+        if buffer_gap:
+            lines.append(f"Buffer shortfall on {buffer_gap['start_date']}: {_money(buffer_gap['shortfall_cents'])}")
         for bill in bill_shortfalls:
             lines.append(f"- {bill['name']}, due {bill['due_date']}: {_money(bill['shortfall_cents'])} short")
         lines.append("")
-    lines.append("Review the three-month pay-period forecast in CashFlow Engine before making financial decisions.")
+    lines.append("Review the pay-period forecast in CashFlow Engine before making financial decisions.")
     return "\n".join(lines), log_items
 
 

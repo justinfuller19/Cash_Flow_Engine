@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from . import database
 from .household import CASH_SNAPSHOT_STALE_DAYS
 from .forecast import occurrences_between
-from .pay_period_service import build_pay_period_forecast, post_due_scheduled_transactions
+from .pay_period_service import build_pay_period_forecast, settle_recorded_debt_payments
 
 router = APIRouter()
 
@@ -151,10 +151,10 @@ def _daily_cash_forecast(report: dict) -> list[dict]:
 
 @router.get("/pay-periods", response_class=HTMLResponse)
 def pay_period_report_page():
-    """Printable three-month report for the rolling pay-period forecast."""
+    """Printable report for the rolling pay-period forecast."""
     return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Three-Month Pay-Period Forecast · CashFlow Engine</title>
+<title>Pay-Period Forecast · CashFlow Engine</title>
 <style>
 :root{font-family:system-ui,sans-serif;color:#17212b;background:#f3f6fa}*{box-sizing:border-box}
 body{margin:0;padding:24px 14px 48px}main{max-width:1180px;margin:auto}
@@ -193,7 +193,7 @@ button.secondary{background:#e2e8f0;color:#17212b}
 @media(max-width:560px){h1{font-size:1.4rem}.metrics .forecast-hero{grid-column:1/-1;grid-row:auto}.metric,.period,.forecast-warnings{padding:14px}.period-grid{gap:5px}.period-grid div{padding:7px}.period-grid span{font-size:.76rem}.period-grid strong{font-size:.92rem}}
 @media print{
  @page{margin:12mm}body{padding:0;background:#fff;color:#111;font-size:10pt}
- header .actions,#status,.occurrence-actions,.cfe-global-nav{display:none!important}.metric,.period{box-shadow:none;border:1px solid #cbd5e1}
+ header .actions,#status,#show-later,.occurrence-actions,.cfe-global-nav{display:none!important}.metric,.period{box-shadow:none;border:1px solid #cbd5e1}
  .periods{display:block}.period{break-inside:avoid;page-break-inside:avoid;margin-bottom:8mm}.metrics{grid-template-columns:repeat(3,1fr);gap:5px}
  .metrics .forecast-hero{grid-row:auto;padding:8px}.metric{padding:8px}.metric strong,.metrics .forecast-hero strong{font-size:14pt}
  details:not([open])::details-content{content-visibility:visible!important}details summary{list-style:none}
@@ -207,9 +207,12 @@ button.secondary{background:#e2e8f0;color:#17212b}
 <h2 id="warnings-heading">Needs attention</h2><ul id="warnings"></ul>
 </section>
 <h2 id="periods-heading">Current and upcoming periods</h2>
-<p class="forecast-note"><strong id="reserved-summary"></strong> reserved for bills, savings, and debt across the periods shown.</p>
+<p class="forecast-note"><strong id="reserved-summary"></strong> of current cash protected by the forecast. The report checks bills on their due dates and the buffer at each period end.</p>
 <p class="forecast-note">Open a category for the dates and amounts. Adjust or skip one bill occurrence here, or edit the recurring schedule in <a href="/bills">Bills &amp; debt</a>.</p>
+<details id="debt-estimates"><summary>Estimated debt interest and payoff</summary><ul id="debt-projections"></ul>
+<p class="forecast-note">Uses scheduled minimums and entered payments. Compare these estimates with your lender’s statement.</p></details>
 <section class="periods" id="periods" aria-labelledby="periods-heading"></section>
+<p><button id="show-later" type="button" class="secondary" hidden>Show later periods</button></p>
 </main>
 <script>
 (function(){
@@ -220,43 +223,60 @@ button.secondary{background:#e2e8f0;color:#17212b}
  function statusFor(p, shortfalls){
   if(p.projected_ending_cash_cents<0)return ["Cash shortfall","bad"];
   if(shortfalls.some(bill=>p.start_date<=bill.due_date&&bill.due_date<=p.end_date))return ["Bill funding gap","bad"];
-  if(p.below_target_cents>0)return ["Below target","warn"];
+  if(p.below_target_cents>0)return ["Below buffer","warn"];
   if(p.target_shortfall_cents>0)return ["Carry-over gap","warn"];
   return ["On track","good"];
  }
  function list(items,render){return items&&items.length?"<ul class='detail-list'>"+items.map(render).join("")+"</ul>":"<p class='muted'>None scheduled.</p>";}
  function detail(label,value){return "<span>"+escapeHtml(label)+"</span><strong>"+dollars(value)+"</strong>";}
+ let showLater=false;
  function render(report){
   const baseline=report.cash_baseline_confirmed;
   $("generated").textContent="As of "+dateLabel(report.generated_on)+" · Through "+dateLabel(report.horizon_end);
-  $("metrics").innerHTML="<div class='metric forecast-hero'>"+detail("Maximum spendable",report.max_spendable_cents)+
-   "<small>Based on the lowest projected balance at the end of any period shown.</small></div>"+
+  $("metrics").innerHTML="<div class='metric forecast-hero'>"+detail("Safe to spend",report.safe_to_spend_cents)+
+   "<small>After required payments, the cash buffer, and funded savings.</small></div>"+
    "<div class='metric'>"+detail(baseline?"Current cash":"Estimated current cash",report.current_cash_cents)+
    (baseline?"":"<small><a href='/#dashboard-cash-snapshot-form'>Confirm cash on hand</a></small>")+"</div>"+
-   "<div class='metric'>"+detail("Spendable while keeping your target",report.spendable_while_keeping_target_cents)+
-   "<small>End-of-period target: "+dollars(report.end_of_period_target_cents)+" · <a href='/pay-period-settings'>Change target</a></small></div>";
+   "<div class='metric'>"+detail("Cash to keep",report.reserved_cash_cents)+
+   "<small>Period-end buffer: "+dollars(report.end_of_period_target_cents)+" · <a href='/pay-period-settings'>Change buffer</a></small></div>";
   $("reserved-summary").textContent=dollars(report.reserved_cash_cents);
   const warnings=report.warnings||[];
   $("forecast-warnings").hidden=!warnings.length;
   $("warnings").innerHTML=warnings.map(w=>{
    const amount=dollars(w.shortfall_cents);
    const day=dateLabel(w.start_date);
-   const message=w.type==="bill_underfunded"?w.name+" due "+day+" is short "+amount:
-    w.type==="negative_cash"?"The period starting "+day+" is projected to end "+amount+" short.":
-    "The period starting "+day+" needs "+amount+" more to meet your target and cover upcoming obligations.";
+   const messages={
+    bill_underfunded:()=>w.name+" due "+day+" is short "+amount,
+    debt_minimum_underfunded:()=>w.name+" minimum due "+day+" is short "+amount,
+    negative_cash:()=> "Projected cash is "+amount+" below zero on "+day+".",
+    buffer_shortfall:()=> "The period ending "+day+" is "+amount+" below your minimum buffer.",
+    savings_shortfall:()=> w.name+" is projected to miss its "+day+" deadline by "+amount+".",
+    savings_beyond_horizon:()=> w.name+" has a deadline beyond the modeled horizon.",
+    horizon_limit:()=> "A dated item falls beyond the modeled horizon. Safe to spend is paused."
+   };
+   const message=messages[w.type]?.()||"Review the period around "+day+".";
    return "<li>"+escapeHtml(message)+"</li>";
   }).join("");
-  $("periods").innerHTML=(report.periods||[]).map(p=>{
+  $("debt-estimates").hidden=!report.projected_debts.length;
+  $("debt-projections").innerHTML=report.projected_debts.map(debt=>"<li>"+
+   escapeHtml(debt.debt_name)+" · "+dollars(debt.estimated_interest_cents)+" estimated interest · "+
+   (debt.estimated_payoff_date?"Estimated payoff "+dateLabel(debt.estimated_payoff_date):
+    debt.projected_balance_cents?dollars(debt.projected_balance_cents)+" projected remaining at horizon":"Paid off")+"</li>").join("");
+  const visible=report.periods.filter(p=>showLater||p.start_date<=report.display_through);
+  $("show-later").hidden=report.periods.length===visible.length;
+  $("show-later").onclick=()=>{showLater=true;render(report);};
+  $("periods").innerHTML=visible.map(p=>{
    const [label,kind]=statusFor(p,report.bill_shortfalls||[]);
    const paydays=(p.paycheck_dates||[]).map(dateLabel).join(", ")||"No paycheck dates";
    const bills=list(p.bills,x=>{
     const label=x.cancelled?" · Skipped":(x.is_overridden?" · One-time amount":"");
     const reset=x.is_overridden?"<button type='button' class='reset bill-override-reset' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"'>Restore</button>":"";
     const controls=x.cancelled?reset:!x.amount_cents&&x.paid_amount_cents?"":"<button type='button' class='bill-override-edit' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"' data-amount='"+(x.scheduled_amount_cents??x.amount_cents)+"'>Edit this date</button><button type='button' class='cancel bill-override-cancel' data-bill-id='"+x.bill_id+"' data-due-date='"+x.due_date+"'>Skip this date</button>"+reset;
+    const pending=x.pending_payment_cents?" · "+dollars(x.pending_payment_cents)+" entered for a future date":"";
     const payment=x.cancelled?"":x.paid_amount_cents?x.amount_cents?" · "+dollars(x.paid_amount_cents)+" recorded, "+dollars(x.amount_cents)+" left":" · Covered by recorded payment · "+dollars(x.paid_amount_cents):" · "+dollars(x.amount_cents);
-    return "<li class='bill-line'><div><strong>"+escapeHtml(x.name)+"</strong><span class='muted'>"+dateLabel(x.due_date)+payment+escapeHtml(label)+(x.autopay?" · Autopay":"")+"</span></div><div class='occurrence-actions'>"+controls+"</div></li>";
+    return "<li class='bill-line'><div><strong>"+escapeHtml(x.name)+"</strong><span class='muted'>"+dateLabel(x.due_date)+payment+pending+escapeHtml(label)+(x.autopay?" · Autopay":"")+"</span></div><div class='occurrence-actions'>"+controls+"</div></li>";
    });
-   const savings=list(p.savings,x=>"<li>"+escapeHtml(x.name)+" · "+dollars(x.amount_cents)+"</li>");
+   const savings=list(p.savings,x=>"<li>"+escapeHtml(x.name)+" · "+dateLabel(x.date)+" · "+dollars(x.amount_cents)+"</li>");
    const debt=list(p.debt_events,x=>"<li>"+escapeHtml(x.debt_name)+" · "+dateLabel(x.date)+" · "+escapeHtml(x.type)+(x.actual?" (recorded)":" (forecast)")+" · "+dollars(x.amount_cents)+"</li>");
    const income=list(p.income_items,x=>"<li>"+escapeHtml(x.name)+" · "+dateLabel(x.date)+" · "+dollars(x.amount_cents)+"</li>");
    const transactions=list(p.transactions,x=>"<li>"+dateLabel(x.date)+" · "+escapeHtml(x.description)+" · "+dollars(x.amount_cents)+" · "+escapeHtml(x.type)+"</li>");
@@ -268,8 +288,8 @@ button.secondary{background:#e2e8f0;color:#17212b}
     "<div class='detail-groups'><details"+(current&&p.bills.length?" open":"")+"><summary>Bills left · "+dollars(p.bills_cents)+"</summary>"+bills+
     "</details><details><summary>Income · "+dollars(p.income_cents)+"</summary>"+income+
     "</details><details><summary>Savings · "+dollars(p.savings_cents)+"</summary>"+savings+
-    "</details><details><summary>Planned debt payments · "+dollars(p.debt_payments_cents)+"</summary>"+debt+
-    "</details><details><summary>Recorded future transactions</summary>"+transactions+"</details></div></article>";
+    "</details><details><summary>Debt minimums · "+dollars(p.debt_payments_cents)+"</summary>"+debt+
+    "</details><details><summary>Future-dated ledger entries</summary>"+transactions+"</details></div></article>";
   }).join("");
   document.querySelectorAll(".bill-override-edit").forEach(button=>button.addEventListener("click",async()=>{
    const amount=prompt("New amount in dollars for "+button.dataset.dueDate+" only:",(Number(button.dataset.amount)/100).toFixed(2));
@@ -295,9 +315,8 @@ button.secondary{background:#e2e8f0;color:#17212b}
     const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not restore bill occurrence.");await load();
    }catch(error){alert(error.message);}
   }));
-  const posted=report.auto_posted;
-  const count=posted?posted.posted_paychecks+posted.posted_bills:0;
-  $("status").textContent=count?"Added "+count+" scheduled "+(count===1?"entry":"entries")+" to the ledger.":"";
+  const count=report.unconfirmed_schedule_count;
+  $("status").textContent=count?count+" legacy scheduled entries await confirmation in Transactions.":"";
   $("status").hidden=!count;
  }
  async function load(){
@@ -316,17 +335,12 @@ button.secondary{background:#e2e8f0;color:#17212b}
 
 @router.get("/api/cash-flow/pay-periods")
 def pay_period_cash_flow(as_of_date: date | None = Query(default=None)):
-    """Build the rolling three-calendar-month forecast from saved household records."""
+    """Build the rolling forecast from household cash and schedules."""
     try:
         with database.connect() as db:
-            auto_posted = None
             if as_of_date is None:
-                db.execute("BEGIN IMMEDIATE")
-                auto_posted = post_due_scheduled_transactions(db)
-            report = build_pay_period_forecast(db, as_of_date)
-            if auto_posted is not None:
-                report["auto_posted"] = auto_posted
-            return report
+                settle_recorded_debt_payments(db)
+            return build_pay_period_forecast(db, as_of_date)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -597,7 +611,8 @@ def _weekly_cash_flow_for_window(
             "SELECT starting_cash_cents, financial_week_start FROM household_settings WHERE id = 1"
         ).fetchone()
         snapshot = db.execute(
-            """SELECT effective_week_start, balance_cents, confirmed_at
+            """SELECT effective_week_start, COALESCE(dated_balance_cents, balance_cents) AS balance_cents,
+                      confirmed_at, included_transaction_id, scheduled_activity_included
                FROM cash_balance_snapshots
                WHERE effective_week_start <= ?
                ORDER BY effective_week_start DESC, id DESC LIMIT 1""",
@@ -635,7 +650,7 @@ def _weekly_cash_flow_for_window(
             """SELECT id, transaction_date, transaction_type, category, description, notes,
                       amount_cents, linked_obligation_type, linked_obligation_id
                FROM transactions
-               WHERE transaction_date >= ? AND transaction_date <= ?
+               WHERE transaction_date >= ? AND transaction_date <= ? AND is_unconfirmed_schedule = 0
                ORDER BY transaction_date, id""",
             (match_start.isoformat(), end.isoformat()),
         ).fetchall()
@@ -643,6 +658,9 @@ def _weekly_cash_flow_for_window(
         in_period = [
             row for row in all_transactions
             if start.isoformat() <= row["transaction_date"] <= end.isoformat()
+            and not (snapshot and snapshot["included_transaction_id"] is not None
+                     and row["transaction_date"] == snapshot["effective_week_start"]
+                     and row["id"] <= snapshot["included_transaction_id"])
         ]
 
         # Scheduled income occurrences. A linked actual paycheck replaces its
@@ -670,6 +688,8 @@ def _weekly_cash_flow_for_window(
             anchor = date.fromisoformat(row["next_payday"])
             last_payday = date.fromisoformat(row["end_date"]) if row["end_date"] else None
             for payday in occurrences_between(anchor, row["frequency"], start, end):
+                if snapshot and snapshot["scheduled_activity_included"] and payday.isoformat() == snapshot["effective_week_start"]:
+                    continue
                 if last_payday is not None and payday > last_payday:
                     continue
                 amount_cents = row["net_amount_cents"]

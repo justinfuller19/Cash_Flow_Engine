@@ -360,6 +360,7 @@ def test_bill_payment_suggestions_explain_candidates_and_require_confirmation(
             "category": "other",
             "description": "Electric bill payment",
             "amount_cents": -8000,
+            "confirm_reserved_bill_impact": True,
         },
     )
     assert transaction.status_code == 201, transaction.text
@@ -653,20 +654,6 @@ def test_expense_requires_confirmation_when_it_newly_underfunds_a_bill(tmp_path,
             (due.day, due.isoformat()),
         ).lastrowid
 
-    from app.pay_period_service import build_pay_period_forecast
-    from app.pay_period_forecast import transaction_bill_reservation_impact_from_forecast
-    with database.connect() as db:
-        debug_forecast = build_pay_period_forecast(db, today)
-    assert debug_forecast["current_cash_cents"] == 100000
-    assert any(item["bill_id"] == bill_id for period in debug_forecast["periods"] for item in period["bills"])
-    debug_impact = transaction_bill_reservation_impact_from_forecast(
-        debug_forecast, 30000, today.isoformat()
-    )
-    assert debug_impact["underfunded_bills"] == [
-        {"name": "Rent", "due_date": due.isoformat(), "unfunded_cents": 10000},
-        {"name": "Rent", "due_date": (due.replace(day=1) + timedelta(days=32)).replace(day=due.day).isoformat(), "unfunded_cents": 20000},
-    ]
-
     payload = {
         "transaction_date": today.isoformat(),
         "category": "groceries",
@@ -737,14 +724,14 @@ def test_future_linked_debt_payment_updates_balance_only_when_date_arrives(tmp_p
             "SELECT debt_balance_applied FROM transactions WHERE id = ?",
             (response.json()["id"],),
         ).fetchone()["debt_balance_applied"]
-        from app.pay_period_service import build_pay_period_forecast, post_due_scheduled_transactions
+        from app.pay_period_service import build_pay_period_forecast, settle_recorded_debt_payments
         forecast_before_due = build_pay_period_forecast(db, today)
     assert balance_before_due == 100000
     assert flag_before_due == 0
-    assert forecast_before_due["projected_debts"][0]["projected_balance_cents"] == 70000
+    assert forecast_before_due["projected_debts"][0]["projected_balance_cents"] == 35000
 
     with database.connect() as db:
-        post_due_scheduled_transactions(db, due_date)
+        settle_recorded_debt_payments(db, due_date)
         balance_after_due = db.execute(
             "SELECT balance_cents FROM credit_cards WHERE id = ?", (debt_id,)
         ).fetchone()["balance_cents"]
@@ -756,7 +743,7 @@ def test_future_linked_debt_payment_updates_balance_only_when_date_arrives(tmp_p
     assert balance_after_due == 90000
     assert flag_after_due == 1
     assert forecast_after_due["current_cash_cents"] == 90000
-    assert forecast_after_due["periods"][0]["debt_payments_cents"] == 30000
+    assert forecast_after_due["periods"][0]["debt_payments_cents"] == 60000
     assert all(
         event["date"] != due_date.isoformat()
         for event in forecast_after_due["periods"][0]["debt_events"]

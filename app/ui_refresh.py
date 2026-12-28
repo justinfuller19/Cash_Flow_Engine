@@ -29,7 +29,7 @@ table{width:100%;border-collapse:separate;border-spacing:0;overflow:hidden;borde
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 </style>"""
 
-GLOBAL_NAV = """<nav class="cfe-global-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/checklist">Checklist</a><a href="/transactions">Activity</a><details class="cfe-more"><summary>More</summary><div class="cfe-more-menu"><a href="/pay-periods">Three-month pay-period forecast</a><a href="/setup">Household &amp; income</a><a href="/bills">Bills &amp; debt</a><a href="/savings">Savings goals</a><a href="/pay-period-settings">Pay period settings</a><a href="/settings-data">Settings &amp; data</a><a href="/account">Account settings</a><a href="/logout">Log out</a></div></details></nav>"""
+GLOBAL_NAV = """<nav class="cfe-global-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/checklist">Checklist</a><a href="/transactions">Activity</a><details class="cfe-more"><summary>More</summary><div class="cfe-more-menu"><a href="/pay-periods">Pay-period forecast</a><a href="/setup">Household &amp; income</a><a href="/bills">Bills &amp; debt</a><a href="/savings">Savings goals</a><a href="/pay-period-settings">Pay period settings</a><a href="/settings-data">Settings &amp; data</a><a href="/account">Account settings</a><a href="/logout">Log out</a></div></details></nav>"""
 
 INTERACTION_SCRIPT = """<script id="cfe-ui-interactions">
 (function(){
@@ -41,7 +41,7 @@ INTERACTION_SCRIPT = """<script id="cfe-ui-interactions">
  const nav=document.querySelector('nav[aria-label="Main navigation"]');
  if(nav&&!nav.classList.contains('cfe-global-nav')){
   const replacement=document.createElement('nav');replacement.className='cfe-global-nav';replacement.setAttribute('aria-label','Main navigation');
-  replacement.innerHTML='<a href="/">Home</a><a href="/checklist">Checklist</a><a href="/transactions">Activity</a><details class="cfe-more"><summary>More</summary><div class="cfe-more-menu"><a href="/pay-periods">Three-month pay-period forecast</a><a href="/setup">Household &amp; income</a><a href="/bills">Bills &amp; debt</a><a href="/savings">Savings goals</a><a href="/pay-period-settings">Pay period settings</a><a href="/settings-data">Settings &amp; data</a><a href="/account">Account settings</a><a href="/logout">Log out</a></div></details>';
+  replacement.innerHTML='<a href="/">Home</a><a href="/checklist">Checklist</a><a href="/transactions">Activity</a><details class="cfe-more"><summary>More</summary><div class="cfe-more-menu"><a href="/pay-periods">Pay-period forecast</a><a href="/setup">Household &amp; income</a><a href="/bills">Bills &amp; debt</a><a href="/savings">Savings goals</a><a href="/pay-period-settings">Pay period settings</a><a href="/settings-data">Settings &amp; data</a><a href="/account">Account settings</a><a href="/logout">Log out</a></div></details>';
   nav.replaceWith(replacement);markCurrent();
  }
  const actions=document.createElement('div');actions.id='cfe-home-actions';actions.setAttribute('aria-label','Quick actions');

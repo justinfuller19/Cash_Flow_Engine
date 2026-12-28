@@ -42,8 +42,11 @@ class HouseholdSettingsOut(BaseModel):
     financial_week_start: Weekday = "Friday"
     paycheck_group_window_days: int = Field(default=2, ge=0, le=14)
     end_of_period_target_cents: int = Field(default=0, ge=0)
+    extra_debt_order: Literal["avalanche", "snowball", "manual"] = "avalanche"
     updated_at: str
     starting_cash_effective_week: date | None = None
+    starting_cash_as_of_date: date | None = None
+    starting_cash_includes_scheduled_activity: bool = False
     starting_cash_confirmed_at: str | None = None
     starting_cash_is_stale: bool = False
     suggested_cash_balance_cents: int | None = None
@@ -55,11 +58,14 @@ class HouseholdSettingsOut(BaseModel):
 class HouseholdSettingsUpdate(BaseModel):
     """Partial update for household settings; only provided fields change."""
 
-    starting_cash_cents: int | None = Field(default=None, ge=0)
+    starting_cash_cents: int | None = None
     starting_cash_effective_week: date | None = None
+    starting_cash_as_of_date: date | None = None
+    starting_cash_includes_scheduled_activity: bool = True
     financial_week_start: Weekday | None = None
     paycheck_group_window_days: int | None = Field(default=None, ge=0, le=14)
     end_of_period_target_cents: int | None = Field(default=None, ge=0)
+    extra_debt_order: Literal["avalanche", "snowball", "manual"] | None = None
 
     @model_validator(mode="before")
     @classmethod

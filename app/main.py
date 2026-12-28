@@ -209,14 +209,13 @@ nav a[aria-current="page"]{background:#cffafe;color:#164e63}
 </section>
 <details class="card dashboard-cash" id="dashboard-cash-confirmation">
 <summary>Confirm cash on hand</summary>
-<p class="muted">Enter the balance at the start of the selected financial week, before posting transactions dated that day.</p>
+<p class="muted">Enter the balance you can verify on the selected date. Leave the box clear if any scheduled activity for that date is still pending.</p>
 <form id="dashboard-cash-snapshot-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end">
-<div><label for="dashboard-cash-amount">Cash on hand ($)</label><input id="dashboard-cash-amount" name="amount" type="number" min="0" step="0.01" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
-<div><label for="dashboard-cash-week">Effective week starts</label><input id="dashboard-cash-week" name="effective_week" type="date" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
+<div><label for="dashboard-cash-amount">Cash on hand ($)</label><input id="dashboard-cash-amount" name="amount" type="number" step="0.01" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
+<div><label for="dashboard-cash-week">As-of date</label><input id="dashboard-cash-week" name="effective_week" type="date" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
+<label><input name="scheduled_included" type="checkbox" style="width:auto"> This balance includes all scheduled income and payments for that date</label>
 <div><button type="submit">Confirm cash balance</button></div>
 </form>
-<p id="dashboard-cash-snapshot-estimate" class="muted" role="status">Checking whether an estimate is available…</p>
-<button id="dashboard-cash-use-estimate" type="button" hidden>Use estimated balance (not saved)</button>
 <p id="dashboard-cash-snapshot-status" class="muted" role="status">Loading cash confirmation…</p>
 </details>
 <div class="grid">
@@ -224,6 +223,9 @@ nav a[aria-current="page"]{background:#cffafe;color:#164e63}
 <section class="card"><h2>Next paydays</h2><ul id="paydays" class="list"><li class="muted">Loading…</li></ul></section>
 <section class="card"><h2>Bills left in the next 30 days</h2><ul id="bills" class="list"><li class="muted">Loading…</li></ul></section>
 <section class="card"><h2>Debt payments · 30 days</h2><ul id="debts" class="list"><li class="muted">Loading…</li></ul></section>
+<section class="card"><h2>Extra debt payments</h2>
+<p class="muted">Choose how to use your safe cash. Any extra payment uses the same money as discretionary spending.</p>
+<ul id="extra-debt" class="list"></ul><a href="/pay-period-settings">Change payment order</a></section>
 <section class="card"><h2>Savings progress</h2><ul id="goals" class="list"><li class="muted">Loading…</li></ul></section>
 <section class="card"><h2>This week’s checklist</h2><p id="checklist-summary" class="muted">Loading checklist…</p><a href="/checklist">Review payday actions →</a></section>
 <section class="card"><h2>Recent transactions</h2><ul id="transactions" class="list"><li class="muted">Loading…</li></ul><a href="/transactions">Record or review transactions →</a></section>
@@ -240,21 +242,21 @@ let payPeriodForecast=null;try{payPeriodForecast=await api("/api/cash-flow/pay-p
 const d=await api("/api/dashboard");
 const metrics=document.getElementById("metrics");metrics.replaceChildren();
 const metricValues=payPeriodForecast?[
-["Maximum spendable",dollars(payPeriodForecast.max_spendable_cents),"cfe-safe-hero","Based on the lowest projected ending balance."],
+["Safe to spend",dollars(payPeriodForecast.safe_to_spend_cents),"cfe-safe-hero",payPeriodForecast.cash_baseline_confirmed?"After bills, debt minimums, buffer, and goal plans.":"Confirm a cash snapshot to calculate a spending limit."],
 [payPeriodForecast.cash_baseline_confirmed?"Current cash":"Estimated current cash",dollars(payPeriodForecast.current_cash_cents)],
-["Spendable while keeping target",dollars(payPeriodForecast.spendable_while_keeping_target_cents),"","Target: "+dollars(payPeriodForecast.end_of_period_target_cents)]
+["Cash to keep",dollars(payPeriodForecast.reserved_cash_cents),"","Period-end buffer: "+dollars(payPeriodForecast.end_of_period_target_cents)]
 ]:[["Pay-period forecast","Unavailable"]];
 for(const [label,value,kind,note] of metricValues){
 const card=el("div",kind?"metric "+kind:"metric","");card.append(el("span","",label),el("strong","",value));
 if(note)card.appendChild(el("small","",note));metrics.appendChild(card);
 }
 const warnings=payPeriodForecast?.warnings||[];
-const firstBill=payPeriodForecast?.bill_shortfalls?.[0];
+const firstBill=warnings.find(w=>w.type==="bill_underfunded"||w.type==="debt_minimum_underfunded");
 const warningBox=document.getElementById("cfe-forecast-warning");
 warningBox.hidden=!warnings.length;
 document.getElementById("forecast-warning-message").textContent=firstBill?
 firstBill.name+" due "+shortDate(firstBill.due_date)+" is short "+dollars(firstBill.shortfall_cents)+".":
-warnings.length+" projected cash or carry-over "+(warnings.length===1?"gap.":"gaps.");
+warnings.length+" forecast "+(warnings.length===1?"warning.":"warnings.");
 renderList("paydays",d.next_paydays,"No upcoming paydays found.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · "+dollars(x.amount_cents)));li.appendChild(el("div","detail",x.date));});
 const calendarEnd=new Date();calendarEnd.setDate(calendarEnd.getDate()+30);
 const cutoff=calendarEnd.getFullYear()+"-"+String(calendarEnd.getMonth()+1).padStart(2,"0")+"-"+String(calendarEnd.getDate()).padStart(2,"0");
@@ -265,7 +267,13 @@ renderList("bills",upcomingBills,payPeriodForecast?"No unpaid bills in the forec
  li.appendChild(el("div","item-title",x.name+" · "+dollars(x.amount_cents)+" left"));
  li.appendChild(el("div","detail",shortDate(x.due_date)+(x.paid_amount_cents?" · "+dollars(x.paid_amount_cents)+" recorded":"")+(x.autopay?" · Autopay":"")));
 });
-renderList("debts",d.upcoming_debts,"No debt due dates found in the next 30 days.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · minimum "+dollars(x.minimum_payment_cents)));li.appendChild(el("div","detail",x.date+" · balance "+dollars(x.balance_cents)));});
+renderList("debts",d.upcoming_debts,"No debt minimums left in the next 30 days.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · "+dollars(x.minimum_payment_cents)+" left"));li.appendChild(el("div","detail",shortDate(x.date)));});
+renderList("extra-debt",payPeriodForecast?.extra_debt_recommendations||[],"No extra payment recommended.",(li,x)=>{
+ li.appendChild(el("div","item-title",x.name+" · up to "+dollars(x.amount_cents)));
+ const record=el("a","","Record a payment you made");
+ record.href="/transactions?extra_debt="+x.debt_id+"&amount="+x.amount_cents;
+ li.appendChild(record);
+});
 const currentSavings=payPeriodForecast?.periods.find(p=>p.is_current_period)?.savings||[];
 renderList("goals",d.savings_goals,"No active savings goals.",(li,x)=>{const ongoing=x.target_amount_cents===0;const savedText=ongoing?dollars(x.current_balance_cents)+" saved · ongoing":dollars(x.current_balance_cents)+" / "+dollars(x.target_amount_cents);li.appendChild(el("div","item-title",x.name+" · "+savedText));li.appendChild(el("div","detail",(ongoing?"Ongoing savings":x.progress_percent+"% saved")+(ongoing?" · "+dollars(x.contribution_per_period_cents||0)+" per pay period":" · "+dollars(currentSavings.find(goal=>goal.goal_id===x.id)?.amount_cents||0)+" planned this period")));if(!ongoing){const track=el("div","progress","");const fill=el("div","fill","");fill.style.width=x.progress_percent+"%";track.appendChild(fill);li.appendChild(track);}});
 
@@ -274,12 +282,15 @@ renderList("transactions",d.recent_transactions,"No transactions recorded yet.",
 const root=document.getElementById("pay-period-summary");root.replaceChildren();
 if(payPeriodForecast){
 const next=payPeriodForecast.periods.find(p=>!p.is_current_period);
-root.appendChild(el("div","detail","Reserved cash across the forecast: "+dollars(payPeriodForecast.reserved_cash_cents)));
+root.appendChild(el("div","detail","Cash protection checked through "+payPeriodForecast.horizon_end+"."));
 if(next){
  root.appendChild(el("div","item-title","Starts "+shortDate(next.start_date)));
  root.appendChild(el("div","detail",dollars(next.income_cents)+" income · "+dollars(next.outflow_cents)+" planned out"));
 }else{root.appendChild(el("div","detail","No upcoming pay period in the forecast."));}
 }else{root.textContent="Pay-period forecast unavailable.";}
+}
+function localDateInput(today=new Date()){
+  return today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
 }
 async function loadCashSnapshotControl(){
   const settings=await api("/api/household/settings");
@@ -288,29 +299,15 @@ async function loadCashSnapshotControl(){
   }
   const amount=document.getElementById("dashboard-cash-amount");
   const week=document.getElementById("dashboard-cash-week");
-  const weekdays={Monday:1,Tuesday:2,Wednesday:3,Thursday:4,Friday:5,Saturday:6,Sunday:0};
-  const today=new Date();const targetDay=weekdays[settings.financial_week_start||"Friday"];
-  today.setDate(today.getDate()-((today.getDay()-targetDay+7)%7));
-  const currentWeek=today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
-  week.value=currentWeek;
-  amount.value=settings.starting_cash_effective_week===currentWeek?(settings.starting_cash_cents/100).toFixed(2):"";
+  const today=localDateInput();
+  week.value=today;week.max=today;
+  amount.value="";
   const status=document.getElementById("dashboard-cash-snapshot-status");
-  const estimate=document.getElementById("dashboard-cash-snapshot-estimate");
-  const useEstimate=document.getElementById("dashboard-cash-use-estimate");
-  if(settings.suggested_cash_balance_cents!==null&&settings.suggested_cash_balance_cents!==undefined){
-    estimate.textContent="Estimate for the week starting "+settings.suggested_cash_effective_week+": "+(settings.suggested_cash_balance_cents/100).toLocaleString(undefined,{style:"currency",currency:"USD"})+" based on "+settings.suggested_cash_transaction_count+" recorded transaction(s) since the snapshot dated "+settings.suggested_cash_based_on_effective_week+". This estimate only uses recorded transactions; verify it against actual cash.";
-    useEstimate.hidden=false;
-    useEstimate.onclick=()=>{amount.value=(settings.suggested_cash_balance_cents/100).toFixed(2);week.value=settings.suggested_cash_effective_week;status.textContent="Estimate copied into the form only. Check actual cash, then choose Confirm cash balance to save it.";status.style.color="#9a3412";};
-  }else{
-    estimate.textContent=settings.starting_cash_effective_week===currentWeek?"A confirmed snapshot already exists for the current financial week. Recorded transactions in this week remain separate from that starting balance.":"No estimate is available yet. Confirm a cash balance for this week, or record the transactions since your previous snapshot.";
-    useEstimate.hidden=true;
-    useEstimate.onclick=null;
-  }
   if(settings.starting_cash_confirmed_at){
-    status.textContent="Last confirmed "+settings.starting_cash_confirmed_at+" · effective week "+settings.starting_cash_effective_week+(settings.starting_cash_is_stale?" · OUT OF DATE — please confirm the current balance.":".");
+    status.textContent="Last confirmed "+settings.starting_cash_confirmed_at+" · as of "+settings.starting_cash_effective_week+(settings.starting_cash_is_stale?" · OUT OF DATE — please confirm the current balance.":".");
     status.style.color=settings.starting_cash_is_stale?"#b91c1c":"#166534";
   }else{
-    status.textContent="No cash snapshot has been confirmed. Enter the balance and effective week to establish your first snapshot.";
+    status.textContent="No cash snapshot has been confirmed. Enter the balance and date to establish your first snapshot.";
     status.style.color="#b91c1c";
   }
 }
@@ -319,11 +316,11 @@ document.getElementById("dashboard-cash-snapshot-form").addEventListener("submit
   const status=document.getElementById("dashboard-cash-snapshot-status");
   try{
     const amount=Number(form.elements.amount.value);
-    if(!Number.isFinite(amount)||amount<0)throw Error("Enter a cash balance of zero or more.");
-    const response=await fetch("/api/household/settings",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({starting_cash_cents:Math.round((amount+Number.EPSILON)*100),starting_cash_effective_week:form.elements.effective_week.value})});
+    if(!Number.isFinite(amount))throw Error("Enter a valid balance.");
+    const response=await fetch("/api/household/settings",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({starting_cash_cents:Math.round((amount+Number.EPSILON)*100),starting_cash_as_of_date:form.elements.effective_week.value,starting_cash_includes_scheduled_activity:form.elements.scheduled_included.checked})});
     const data=await response.json().catch(()=>({}));
     if(!response.ok)throw Error(data.detail||"Could not confirm the cash balance.");
-    status.textContent="Cash balance confirmed for the week starting "+data.starting_cash_effective_week+".";
+    status.textContent="Cash balance confirmed as of "+data.starting_cash_as_of_date+".";
     status.style.color="#166534";
     await load();await loadCashSnapshotControl();
   }catch(error){status.textContent=error.message;status.style.color="#b91c1c";}
@@ -358,12 +355,13 @@ button:hover{background:#155e75}button:focus-visible,input:focus-visible,select:
 <p class="muted">Start by adding the people in your household and their take-home pay. Amounts are saved as cents in your local SQLite database.</p></header>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <div class="layout">
-<section class="card"><h2>Starting cash</h2><p class="muted">Confirm cash on hand at the beginning of a financial week; transactions recorded during that week are then reflected in the forecast separately.</p>
+<section class="card"><h2>Starting cash</h2><p class="muted">Confirm the cash balance you can verify for the date you select.</p>
 <p id="cash-confirmation-status" class="muted" role="status">Loading cash confirmation…</p>
 <form id="settings-form">
-<label for="settings-cash">Cash on hand at week start ($)</label><input id="settings-cash" name="starting_cash" type="number" min="0" step="0.01" value="0.00" inputmode="decimal" required>
-<label for="settings-cash-week">Effective financial week starts</label><input id="settings-cash-week" name="starting_cash_effective_week" type="date" required>
-<p class="muted">Choose the first day of the financial week. Confirmed snapshots are saved with their effective date so the forecast can reconcile the correct starting cash balance. Confirm again if the balance is more than 10 days old.</p>
+<label for="settings-cash">Cash on hand ($)</label><input id="settings-cash" name="starting_cash" type="number" step="0.01" value="0.00" inputmode="decimal" required>
+<label for="settings-cash-week">As-of date</label><input id="settings-cash-week" name="starting_cash_as_of_date" type="date" required>
+<p class="muted">Confirm again if the balance is more than 10 days old.</p>
+<label><input name="scheduled_included" type="checkbox" style="width:auto"> This balance includes all scheduled income and payments for that date</label>
 <button type="submit">Save household settings</button></form>
 </section>
 <section class="card"><h2>Household members</h2><p class="muted">Add the people in your household. Income sources are linked to a member below.</p>
@@ -561,21 +559,17 @@ async function refresh() {
   renderIncome(incomes);
   try {
     const settings = await api("/api/household/settings");
-    document.getElementById("settings-cash").value = (settings.starting_cash_cents / 100).toFixed(2);
+    document.getElementById("settings-cash").value = "";
     const weekInput = document.getElementById("settings-cash-week");
     const today = new Date();
-    const weekdays = {Monday:1, Tuesday:2, Wednesday:3, Thursday:4, Friday:5, Saturday:6, Sunday:0};
-    const targetDay = weekdays[settings.financial_week_start || "Friday"];
-    const delta = (today.getDay() - targetDay + 7) % 7;
-    today.setDate(today.getDate() - delta);
-    const currentWeek = today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
-    weekInput.value = settings.starting_cash_effective_week || currentWeek;
+    weekInput.value = today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
+    weekInput.max = weekInput.value;
     const confirmation = document.getElementById("cash-confirmation-status");
     if (settings.starting_cash_confirmed_at) {
-      confirmation.textContent = "Last confirmed "+settings.starting_cash_confirmed_at+" · effective week "+settings.starting_cash_effective_week+" · balance "+(settings.starting_cash_cents/100).toLocaleString(undefined,{style:"currency",currency:"USD"})+(settings.starting_cash_is_stale?" · OUT OF DATE — please confirm the current balance.":".");
+      confirmation.textContent = "Last confirmed "+settings.starting_cash_confirmed_at+" · as of "+settings.starting_cash_effective_week+" · balance "+(settings.starting_cash_cents/100).toLocaleString(undefined,{style:"currency",currency:"USD"})+(settings.starting_cash_is_stale?" · OUT OF DATE — please confirm the current balance.":".");
       confirmation.style.color = settings.starting_cash_is_stale ? "#b91c1c" : "#166534";
     } else {
-      confirmation.textContent = "No cash balance has been confirmed yet. Set the amount and effective week to establish your first snapshot.";
+      confirmation.textContent = "No cash balance has been confirmed yet. Set the amount and date to establish your first snapshot.";
       confirmation.style.color = "#b91c1c";
     }
   } catch (error) { showStatus("Could not load household settings: " + error.message, true); }
@@ -587,11 +581,12 @@ document.getElementById("settings-form").addEventListener("submit", async (event
   button.disabled = true;
   try {
     await api("/api/household/settings", {method:"PATCH", body:JSON.stringify({
-      starting_cash_cents:centsFromInput(form.elements.starting_cash.value),
-      starting_cash_effective_week:form.elements.starting_cash_effective_week.value
+      starting_cash_cents:Math.round(Number(form.elements.starting_cash.value)*100),
+      starting_cash_as_of_date:form.elements.starting_cash_as_of_date.value,
+      starting_cash_includes_scheduled_activity:form.elements.scheduled_included.checked
     })});
     await refresh();
-    showStatus("Household settings saved. Cash snapshot recorded for the selected financial week.");
+    showStatus("Household settings saved. Cash snapshot recorded for the selected date.");
   } catch (error) { showStatus(error.message, true); }
   finally { button.disabled = false; }
 });

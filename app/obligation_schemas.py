@@ -73,6 +73,8 @@ class DebtCreate(BaseModel):
     balance_cents: int = Field(ge=0)
     minimum_payment_cents: int = Field(ge=0)
     planned_payment_cents: int = Field(default=0, ge=0)
+    extra_payment_priority: int = Field(default=100, ge=0)
+    interest_method: Literal["monthly", "daily_simple", "off"] = "monthly"
     apr_percent: float = Field(ge=0, le=1000)
     next_due_date: date
     interest_date: date | None = None
@@ -85,6 +87,8 @@ class DebtUpdate(PatchModel):
     balance_cents: int | None = Field(default=None, ge=0)
     minimum_payment_cents: int | None = Field(default=None, ge=0)
     planned_payment_cents: int | None = Field(default=None, ge=0)
+    extra_payment_priority: int | None = Field(default=None, ge=0)
+    interest_method: Literal["monthly", "daily_simple", "off"] | None = None
     apr_percent: float | None = Field(default=None, ge=0, le=1000)
     next_due_date: date | None = None
     interest_date: date | None = None
@@ -98,6 +102,8 @@ class DebtOut(BaseModel):
     balance_cents: int
     minimum_payment_cents: int
     planned_payment_cents: int = 0
+    extra_payment_priority: int = 100
+    interest_method: Literal["monthly", "daily_simple", "off"] = "monthly"
     apr_percent: float
     due_day_of_month: int | None
     next_due_date: date | None

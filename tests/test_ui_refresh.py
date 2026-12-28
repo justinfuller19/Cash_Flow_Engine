@@ -66,9 +66,9 @@ def test_dashboard_exposes_cash_overview_and_forecast_warning():
     html = enhance_html(home())
     assert 'id="cfe-ui-interactions"' in html
     assert "actions.id='cfe-home-actions'" in html
-    assert "Maximum spendable" in html
+    assert "Safe to spend" in html
     assert "Estimated current cash" in html
-    assert "Spendable while keeping target" in html
+    assert "Period-end buffer" in html
     assert 'id="cfe-forecast-warning"' in html
     assert 'href="/pay-periods#forecast-warnings"' in html
     assert "warningBox.hidden=!warnings.length" in html

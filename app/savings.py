@@ -174,67 +174,19 @@ def record_savings_contribution(goal_id: int, body: SavingsContributionCreate):
     contribution_date = body.contribution_date or date.today()
     if contribution_date > date.today():
         raise HTTPException(status_code=422, detail="Actual savings contributions cannot be dated in the future.")
+    from .pay_period_forecast import forecast_edit_impact
+    from .pay_period_service import build_pay_period_forecast
+
     marker = f"cashflow_savings_goal_id={goal_id};"
     with database.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         goal = db.execute(
             "SELECT id, name, current_balance_cents, last_contribution_date FROM savings_goals WHERE id = ? AND active = 1",
             (goal_id,),
         ).fetchone()
         if goal is None:
             raise HTTPException(status_code=404, detail="Active savings goal not found")
-        if contribution_date == date.today():
-            from .pay_period_forecast import transaction_bill_reservation_impact_from_forecast
-            from .pay_period_service import build_pay_period_forecast
-
-            forecast = build_pay_period_forecast(db, date.today())
-            removed_planned_cents = 0
-            current_period_index = None
-            for index, period in enumerate(forecast["periods"]):
-                if period["start_date"] <= contribution_date.isoformat() <= period["end_date"]:
-                    current_period_index = index
-                    retained = []
-                    for item in period.get("savings", []):
-                        if item.get("goal_id") == goal_id:
-                            removed_planned_cents += int(item.get("amount_cents", 0))
-                        else:
-                            retained.append(item)
-                    period["savings"] = retained
-                    period["savings_cents"] = max(
-                        0, int(period.get("savings_cents", 0)) - removed_planned_cents
-                    )
-                    period["outflow_cents"] = max(
-                        0, int(period.get("outflow_cents", 0)) - removed_planned_cents
-                    )
-                    period["projected_ending_cash_cents"] = (
-                        int(period.get("projected_ending_cash_cents", 0)) + removed_planned_cents
-                    )
-                    break
-            if current_period_index is not None and removed_planned_cents:
-                for period in forecast["periods"][current_period_index + 1:]:
-                    period["starting_cash_cents"] = int(period.get("starting_cash_cents", 0)) + removed_planned_cents
-                    period["projected_ending_cash_cents"] = (
-                        int(period.get("projected_ending_cash_cents", 0)) + removed_planned_cents
-                    )
-                forecast["max_spendable_cents"] = max(
-                    0, min(int(period.get("projected_ending_cash_cents", 0))
-                           for period in forecast["periods"])
-                )
-                forecast["spendable_while_keeping_target_cents"] = max(
-                    0, forecast["max_spendable_cents"]
-                    - int(forecast.get("end_of_period_target_cents", 0))
-                )
-            impact = transaction_bill_reservation_impact_from_forecast(
-                forecast, body.amount_cents, contribution_date.isoformat()
-            )
-            if impact["requires_confirmation"] and not body.confirm_reserved_bill_impact:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "message": "This savings contribution would newly underfund scheduled bills.",
-                        "underfunded_bills": impact["underfunded_bills"],
-                        "total_bill_shortfall_cents": impact["total_bill_shortfall_cents"],
-                    },
-                )
+        before = build_pay_period_forecast(db) if not body.confirm_reserved_bill_impact else None
         new_balance = int(goal["current_balance_cents"]) + body.amount_cents
         last_date = max(
             filter(None, (goal["last_contribution_date"], contribution_date.isoformat())),
@@ -254,6 +206,13 @@ def record_savings_contribution(goal_id: int, body: SavingsContributionCreate):
             (contribution_date.isoformat(), f"Savings contribution — {goal['name']}",
              -body.amount_cents, marker),
         )
+        if before is not None:
+            impact = forecast_edit_impact(before, build_pay_period_forecast(db))
+            if impact["requires_confirmation"]:
+                raise HTTPException(status_code=409, detail={
+                    "message": "This contribution would increase a forecast shortfall.",
+                    **impact,
+                })
         row = db.execute(
             """SELECT id, name, target_amount_cents, current_balance_cents,
                       target_date, priority, weekly_target_cents, contribution_per_period_cents,
@@ -306,7 +265,7 @@ button:disabled{opacity:.55}.toggle{background:#475569;margin-top:10px}
 <div><button type="submit">Save goal</button></div>
 </form></section>
 <section class="card"><h2>Your goals</h2><ul id="goals" class="list"><li>Loading goals…</li></ul></section>
-<section class="card"><h2>How contributions are planned</h2><p class="muted">Deadline goals are recalculated each pay period using the remaining target and remaining pay periods. Ongoing goals use the fixed amount you set. Missed deadline contributions are spread across the remaining periods.</p></section>
+<section class="card"><h2>How contributions are planned</h2><p class="muted">The forecast protects bills, minimum debt payments, and your cash buffer first. Deadline contributions adjust to your remaining pay periods and available cash. Ongoing goals use the per-period amount you set.</p></section>
 </main>
 <script>
 const box=document.getElementById("status");
@@ -315,12 +274,19 @@ function cents(value){const n=Number(value);if(!Number.isFinite(n)||n<0)throw Er
 function dollars(value){return new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(value/100);}
 async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:"Please check your entries.");return d;}
 function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=txt;return n;}
-async function refresh(){const goals=await api("/api/savings-goals");const list=document.getElementById("goals");list.replaceChildren();if(!goals.length){list.appendChild(el("li","muted","No savings goals saved yet."));} 
+async function refresh(){const [goals,report]=await Promise.all([api("/api/savings-goals"),api("/api/cash-flow/pay-periods")]);const list=document.getElementById("goals");list.replaceChildren();if(!goals.length){list.appendChild(el("li","muted","No savings goals saved yet."));}
 for(const g of goals){const li=el("li");li.appendChild(el("div","title",g.name+" · "+dollars(g.current_balance_cents)+(g.target_amount_cents>0?" of "+dollars(g.target_amount_cents):" saved · ongoing")));
 const pct=g.target_amount_cents===0?null:Math.min(100,Math.round(g.current_balance_cents/g.target_amount_cents*100));
 li.appendChild(el("div","detail",(pct===null?"Ongoing savings":pct+"% saved")+" · "+(g.target_date?"Deadline contribution recalculated each pay period · target "+g.target_date:dollars(g.contribution_per_period_cents||0)+" per pay period")+(g.last_contribution_date?" · last contribution "+g.last_contribution_date:"")+(g.active?"":" · inactive")));
+const plan=report.savings_goals.find(goal=>goal.goal_id===g.id);
+if(plan){
+ const next=plan.periods.find(period=>period.planned_contribution_cents);
+ if(next)li.appendChild(el("div","detail","Next suggested contribution "+dollars(next.planned_contribution_cents)+" by "+next.date));
+ if(plan.deadline_shortfall_cents)li.appendChild(el("div","detail","Estimated deadline shortfall "+dollars(plan.deadline_shortfall_cents)));
+ if(plan.deadline_beyond_horizon)li.appendChild(el("div","detail","Deadline falls beyond the modeled horizon."));
+}
 if(pct!==null){const track=el("div","progress");track.setAttribute("aria-label",pct+" percent saved");const fill=el("div","fill","");fill.style.width=pct+"%";track.appendChild(fill);li.appendChild(track);}
-if(g.active){const contribute=el("button","toggle","Record contribution");contribute.type="button";contribute.addEventListener("click",async()=>{const amount=prompt("Actual contribution amount in dollars:", "0.00");if(amount===null)return;const payload={amount_cents:cents(amount),confirm_reserved_bill_impact:false};const send=()=>fetch("/api/savings-goals/"+g.id+"/contributions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});try{let response=await send();let data=await response.json();if(response.status===409&&data.detail&&data.detail.underfunded_bills){const lines=data.detail.underfunded_bills.map(b=>b.name+" ("+b.due_date+"): $"+(b.unfunded_cents/100).toFixed(2)).join("\\n");if(!confirm("This contribution would underfund scheduled bills:\\n\\n"+lines+"\\n\\nRecord the contribution anyway?"))return;payload.confirm_reserved_bill_impact=true;response=await send();data=await response.json();}if(!response.ok)throw new Error((data.detail&&data.detail.message)||data.detail||"Could not record contribution.");await refresh();message("Savings contribution recorded in the ledger and goal balance.");}catch(e){message(e.message,true);}});li.appendChild(contribute);}
+if(g.active){const contribute=el("button","toggle","Record contribution");contribute.type="button";contribute.addEventListener("click",async()=>{const amount=prompt("Actual contribution amount in dollars:", "0.00");if(amount===null)return;const payload={amount_cents:cents(amount),confirm_reserved_bill_impact:false};const send=()=>fetch("/api/savings-goals/"+g.id+"/contributions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});try{let response=await send();let data=await response.json();if(response.status===409&&data.detail&&data.detail.underfunded_bills){const lines=data.detail.underfunded_bills.map(b=>b.name+" ("+b.due_date+"): $"+(b.unfunded_cents/100).toFixed(2)).join("\\n");if(!confirm((data.detail.message||"Recording this contribution would increase a shortfall.")+"\\n\\n"+lines+"\\n\\nRecord the contribution anyway?"))return;payload.confirm_reserved_bill_impact=true;response=await send();data=await response.json();}if(!response.ok)throw new Error((data.detail&&data.detail.message)||data.detail||"Could not record contribution.");await refresh();message("Savings contribution recorded in the ledger and goal balance.");}catch(e){message(e.message,true);}});li.appendChild(contribute);}
 const edit=el("button","toggle","Edit goal");edit.type="button";edit.addEventListener("click",async()=>{const target=prompt("Target amount in dollars:",(g.target_amount_cents/100).toFixed(2));if(target===null)return;const current=prompt("Amount already saved in dollars:",(g.current_balance_cents/100).toFixed(2));if(current===null)return;const priority=prompt("Priority (lower is sooner):",String(g.priority));if(priority===null)return;const targetDate=prompt("Target date YYYY-MM-DD (leave blank for ongoing savings):",g.target_date||"");if(targetDate===null)return;const contribution=prompt("Ongoing contribution per pay period in dollars (used only without a target date):",((g.contribution_per_period_cents||0)/100).toFixed(2));if(contribution===null)return;try{await api("/api/savings-goals/"+g.id,{method:"PATCH",body:JSON.stringify({target_amount_cents:cents(target),current_balance_cents:cents(current),priority:Number(priority),contribution_per_period_cents:cents(contribution),target_date:targetDate||null})});await refresh();message("Savings goal updated.");}catch(e){message(e.message,true);}});li.appendChild(edit);
 const toggle=el("button","toggle",g.active?"Deactivate":"Reactivate");toggle.type="button";toggle.addEventListener("click",async()=>{toggle.disabled=true;try{await api("/api/savings-goals/"+g.id,{method:"PATCH",body:JSON.stringify({active:!g.active})});await refresh();message("Savings goal status updated.");}catch(e){message(e.message,true);toggle.disabled=false;}});li.appendChild(toggle);
 const remove=el("button","toggle","Delete goal");remove.type="button";remove.addEventListener("click",async()=>{if(!confirm("Permanently delete savings goal "+g.name+"?"))return;remove.disabled=true;try{await api("/api/savings-goals/"+g.id,{method:"DELETE"});await refresh();message("Savings goal deleted.");}catch(e){message(e.message,true);remove.disabled=false;}});li.appendChild(remove);list.appendChild(li);}
