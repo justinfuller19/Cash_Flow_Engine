@@ -297,3 +297,25 @@ def test_early_explicit_paycheck_more_than_two_days_replaces_expected_amount(cli
     assert report["current_cash_cents"] == 52000
     first_future = next(p for p in report["periods"] if p["start_date"] == (today + timedelta(days=3)).isoformat())
     assert first_future["income_cents"] == 0
+
+
+def test_editing_month_end_due_dates_preserves_recurrence_and_uses_exact_next_date(client):
+    anchor = date(2027, 1, 31)
+    debt = save(client, "POST", "/api/debts", name="Month-end debt", balance_cents=50000,
+                minimum_payment_cents=10000, apr_percent=0, next_due_date=anchor.isoformat())
+    recurring = save(client, "POST", "/api/bills", name="Month-end bill", amount_cents=10000,
+                     next_due_date=anchor.isoformat(), due_day_of_month=31)
+    for path in (f"/api/debts/{debt['id']}", f"/api/bills/{recurring['id']}"):
+        edited = save(client, "PATCH", path, next_due_date="2027-02-28")
+        assert edited["due_day_of_month"] == 31
+    report = forecast(client, date(2027, 2, 1))
+    payments = report["periods"][0]["debt_events"]
+    assert [item["date"] for item in payments[:2]] == ["2027-02-28", "2027-03-31"]
+    assert [item["due_date"] for item in report["periods"][0]["bills"][:2]] == ["2027-02-28", "2027-03-31"]
+
+    for path in (f"/api/debts/{debt['id']}", f"/api/bills/{recurring['id']}"):
+        edited = save(client, "PATCH", path, next_due_date="2027-03-15")
+        assert edited["due_day_of_month"] == 15
+    report = forecast(client, date(2027, 3, 1))
+    assert [item["date"] for item in report["periods"][0]["debt_events"][:2]] == ["2027-03-15", "2027-04-15"]
+    assert [item["due_date"] for item in report["periods"][0]["bills"][:2]] == ["2027-03-15", "2027-04-15"]

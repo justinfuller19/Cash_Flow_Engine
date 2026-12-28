@@ -44,7 +44,7 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
         dates = []
         while cursor <= horizon_end:
             day = min(day_of_month or anchor.day, monthrange(cursor.year, cursor.month)[1])
-            candidate = date(cursor.year, cursor.month, day)
+            candidate = anchor if anchor_text and cursor == anchor_month else date(cursor.year, cursor.month, day)
             if max(start, anchor if anchor_text else start) <= candidate <= horizon_end:
                 dates.append(candidate)
             next_month = cursor.month + 1
@@ -73,7 +73,8 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
         if isinstance(apr, bool) or not isinstance(apr, (int, float)) or apr < 0:
             raise ValueError("apr_percent must be non-negative")
         due_anchor = debt.get("next_due_date")
-        due_day = debt.get("due_day_of_month") or (date.fromisoformat(due_anchor).day if due_anchor else None)
+        first_due = date.fromisoformat(due_anchor) if due_anchor else None
+        due_day = debt.get("due_day_of_month") or (first_due.day if first_due else None)
         method = debt.get("interest_method", "monthly")
         if apr and method != "off":
             interest_anchor = debt.get("interest_date")
@@ -93,7 +94,10 @@ def project_debt_schedule(debts: Sequence[Mapping], periods: Sequence[Mapping[st
                 for offset in (-1, 0, 1):
                     year, month0 = divmod(month_index + offset, 12)
                     month = month0 + 1
-                    nearby_due_dates.append(date(year, month, min(due_day, monthrange(year, month)[1])))
+                    candidate = date(year, month, min(due_day, monthrange(year, month)[1]))
+                    if first_due and (year, month) == (first_due.year, first_due.month):
+                        candidate = first_due
+                    nearby_due_dates.append(candidate)
                 nearest = min(nearby_due_dates, key=lambda due: (abs((paid_on - due).days), due))
                 paid_by_due_date[nearest] = paid_by_due_date.get(nearest, 0) + payment["amount_cents"]
                 if not payment.get("already_applied") and paid_on > max(nearest, as_of):

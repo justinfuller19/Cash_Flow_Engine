@@ -303,7 +303,11 @@ def build_pay_period_forecast(db, today: date | None = None) -> dict:
             "monthly", "every_two_months", "quarterly", "every_three_months",
             "every_four_months", "every_six_months", "yearly",
         }:
-            due_dates = [day.replace(day=min(day_of_month, monthrange(day.year, day.month)[1])) for day in due_dates]
+            due_dates = [
+                first_due if first_due and (day.year, day.month) == (first_due.year, first_due.month)
+                else day.replace(day=min(day_of_month, monthrange(day.year, day.month)[1]))
+                for day in due_dates
+            ]
         if first_due:
             due_dates = [day for day in due_dates if day >= first_due]
         active_due = [day for day in due_dates if overrides.get((bill["id"], day.isoformat()), {}).get("status") != "cancelled"]

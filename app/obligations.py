@@ -1,5 +1,6 @@
 """API and browser management page for bills and debts."""
 import sqlite3
+from calendar import monthrange
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, status
@@ -37,6 +38,15 @@ def _clean_name(updates: dict) -> dict:
         if not updates["category"]:
             raise HTTPException(status_code=422, detail="category cannot be blank")
     return updates
+
+
+def _update_recurrence_day(updates, current_day):
+    """Preserve a clipped month-end anchor when advancing the next due date."""
+    if "next_due_date" not in updates or "due_day_of_month" in updates or current_day is None:
+        return
+    due = date.fromisoformat(updates["next_due_date"])
+    if due.day != min(current_day, monthrange(due.year, due.month)[1]):
+        updates["due_day_of_month"] = due.day
 
 
 @router.get("/api/bills", response_model=list[BillOut])
@@ -94,8 +104,10 @@ def update_bill(bill_id: int, body: BillUpdate):
         raise HTTPException(status_code=422, detail="unsupported field")
     try:
         with database.connect() as db:
-            if db.execute("SELECT id FROM bills WHERE id = ?", (bill_id,)).fetchone() is None:
+            current = db.execute("SELECT due_day_of_month FROM bills WHERE id = ?", (bill_id,)).fetchone()
+            if current is None:
                 raise HTTPException(status_code=404, detail="Bill not found")
+            _update_recurrence_day(updates, current["due_day_of_month"])
             assignments = ", ".join(f"{key} = ?" for key in updates)
             db.execute(f"UPDATE bills SET {assignments} WHERE id = ?", (*updates.values(), bill_id))
             # Bill details affect candidate quality and due-cycle interpretation;
@@ -226,8 +238,10 @@ def update_debt(debt_id: int, body: DebtUpdate):
     try:
         with database.connect() as db:
             settle_recorded_debt_payments(db)
-            if db.execute("SELECT id FROM credit_cards WHERE id = ?", (debt_id,)).fetchone() is None:
+            current = db.execute("SELECT due_day_of_month FROM credit_cards WHERE id = ?", (debt_id,)).fetchone()
+            if current is None:
                 raise HTTPException(status_code=404, detail="Debt not found")
+            _update_recurrence_day(updates, current["due_day_of_month"])
             assignments = ", ".join(f"{key} = ?" for key in updates)
             db.execute(f"UPDATE credit_cards SET {assignments} WHERE id = ?", (*updates.values(), debt_id))
             # Changes to debt amount/status/due date can change candidate quality.
