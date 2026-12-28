@@ -202,27 +202,29 @@ button.secondary{background:#e2e8f0;color:#17212b}
 <header><div><h1>Pay-period forecast</h1><p class="muted" id="generated">Preparing forecast…</p></div>
 <div class="actions"><button class="secondary" id="refresh" type="button">Refresh</button><button id="print" type="button">Print / Save PDF</button></div></header>
 <div id="status" role="status" aria-live="polite">Loading forecast…</div>
+<p id="legacy" class="forecast-note" hidden><span id="legacy-count"></span> <a href="/transactions?filter=review">Review entries</a></p>
 <section class="metrics" id="metrics" aria-label="Cash overview"></section>
 <section class="forecast-warnings" id="forecast-warnings" aria-labelledby="warnings-heading" hidden>
 <h2 id="warnings-heading">Needs attention</h2><ul id="warnings"></ul>
 </section>
 <h2 id="periods-heading">Current and upcoming periods</h2>
-<p class="forecast-note"><strong id="reserved-summary"></strong> of current cash protected by the forecast. The report checks bills on their due dates and the buffer at each period end.</p>
+<p class="forecast-note" id="visible-range"></p>
 <p class="forecast-note">Open a category for the dates and amounts. Adjust or skip one bill occurrence here, or edit the recurring schedule in <a href="/bills">Bills &amp; debt</a>.</p>
 <details id="debt-estimates"><summary>Estimated debt interest and payoff</summary><ul id="debt-projections"></ul>
 <p class="forecast-note">Uses scheduled minimums and entered payments. Compare these estimates with your lender’s statement.</p></details>
 <section class="periods" id="periods" aria-labelledby="periods-heading"></section>
-<p><button id="show-later" type="button" class="secondary" hidden>Show later periods</button></p>
+<p><button id="show-later" type="button" class="secondary" aria-controls="periods" hidden>Show later periods</button></p>
 </main>
 <script>
 (function(){
+ const ui=window.CashFlowUI;
  const $=id=>document.getElementById(id);
- const dollars=cents=>new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format((Number(cents)||0)/100);
+ const dollars=cents=>cents===null?"—":ui.dollars(cents);
  const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
- const dateLabel=value=>{if(!value)return "—";const [y,m,d]=value.split("-").map(Number);return new Date(y,m-1,d).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});};
+ const dateLabel=value=>ui.dateLabel(value,true)||"—";
  function statusFor(p, shortfalls){
   if(p.projected_ending_cash_cents<0)return ["Cash shortfall","bad"];
-  if(shortfalls.some(bill=>p.start_date<=bill.due_date&&bill.due_date<=p.end_date))return ["Bill funding gap","bad"];
+  if(shortfalls.some(item=>p.start_date<=item.due_date&&item.due_date<=p.end_date))return ["Due-date funding gap","bad"];
   if(p.below_target_cents>0)return ["Below buffer","warn"];
   if(p.target_shortfall_cents>0)return ["Carry-over gap","warn"];
   return ["On track","good"];
@@ -230,43 +232,33 @@ button.secondary{background:#e2e8f0;color:#17212b}
  function list(items,render){return items&&items.length?"<ul class='detail-list'>"+items.map(render).join("")+"</ul>":"<p class='muted'>None scheduled.</p>";}
  function detail(label,value){return "<span>"+escapeHtml(label)+"</span><strong>"+dollars(value)+"</strong>";}
  let showLater=false;
+ let currentReport;
  function render(report){
+  currentReport=report;
   const baseline=report.cash_baseline_confirmed;
   $("generated").textContent="As of "+dateLabel(report.generated_on)+" · Through "+dateLabel(report.horizon_end);
-  $("metrics").innerHTML="<div class='metric forecast-hero'>"+detail("Safe to spend",report.safe_to_spend_cents)+
-   "<small>After required payments, the cash buffer, and funded savings.</small></div>"+
-   "<div class='metric'>"+detail(baseline?"Current cash":"Estimated current cash",report.current_cash_cents)+
-   (baseline?"":"<small><a href='/#dashboard-cash-snapshot-form'>Confirm cash on hand</a></small>")+"</div>"+
-   "<div class='metric'>"+detail("Cash to keep",report.reserved_cash_cents)+
+  const warnings=report.warnings;
+  const paused=!baseline||warnings.some(warning=>warning.type==="horizon_limit");
+  $("metrics").innerHTML="<div class='metric forecast-hero'>"+detail("Safe to spend",paused?null:report.safe_to_spend_cents)+
+   "<small>"+(paused?"Resolve the cash or forecast warning to calculate a spending limit.":"After required payments, the cash buffer, and funded savings.")+"</small></div>"+
+   "<div class='metric'>"+detail(baseline?"Current cash":"Estimated cash",report.current_cash_cents)+
+   (baseline?"":"<small><a href='/?confirm_cash=1'>Confirm cash on Home</a></small>")+"</div>"+
+   "<div class='metric'>"+detail("Cash to keep",baseline?report.reserved_cash_cents:null)+
    "<small>Period-end buffer: "+dollars(report.end_of_period_target_cents)+" · <a href='/pay-period-settings'>Change buffer</a></small></div>";
-  $("reserved-summary").textContent=dollars(report.reserved_cash_cents);
-  const warnings=report.warnings||[];
   $("forecast-warnings").hidden=!warnings.length;
-  $("warnings").innerHTML=warnings.map(w=>{
-   const amount=dollars(w.shortfall_cents);
-   const day=dateLabel(w.start_date);
-   const messages={
-    bill_underfunded:()=>w.name+" due "+day+" is short "+amount,
-    debt_minimum_underfunded:()=>w.name+" minimum due "+day+" is short "+amount,
-    negative_cash:()=> "Projected cash is "+amount+" below zero on "+day+".",
-    buffer_shortfall:()=> "The period ending "+day+" is "+amount+" below your minimum buffer.",
-    savings_shortfall:()=> w.name+" is projected to miss its "+day+" deadline by "+amount+".",
-    savings_beyond_horizon:()=> w.name+" has a deadline beyond the modeled horizon.",
-    horizon_limit:()=> "A dated item falls beyond the modeled horizon. Safe to spend is paused."
-   };
-   const message=messages[w.type]?.()||"Review the period around "+day+".";
-   return "<li>"+escapeHtml(message)+"</li>";
-  }).join("");
+  $("warnings").replaceChildren(...warnings.map(warning=>ui.element("li","",ui.warningText(warning))));
   $("debt-estimates").hidden=!report.projected_debts.length;
   $("debt-projections").innerHTML=report.projected_debts.map(debt=>"<li>"+
    escapeHtml(debt.debt_name)+" · "+dollars(debt.estimated_interest_cents)+" estimated interest · "+
    (debt.estimated_payoff_date?"Estimated payoff "+dateLabel(debt.estimated_payoff_date):
     debt.projected_balance_cents?dollars(debt.projected_balance_cents)+" projected remaining at horizon":"Paid off")+"</li>").join("");
   const visible=report.periods.filter(p=>showLater||p.start_date<=report.display_through);
-  $("show-later").hidden=report.periods.length===visible.length;
-  $("show-later").onclick=()=>{showLater=true;render(report);};
+  $("show-later").hidden=!showLater&&report.periods.length===visible.length;
+  $("show-later").textContent=showLater?"Show next three months":"Show later periods";
+  $("show-later").setAttribute("aria-expanded",String(showLater));
+  $("visible-range").textContent=showLater?"All modeled pay periods shown.":"Showing the next three months. Cash protection checks all modeled periods.";
   $("periods").innerHTML=visible.map(p=>{
-   const [label,kind]=statusFor(p,report.bill_shortfalls||[]);
+   const [label,kind]=statusFor(p,[...report.bill_shortfalls,...report.debt_shortfalls]);
    const paydays=(p.paycheck_dates||[]).map(dateLabel).join(", ")||"No paycheck dates";
    const bills=list(p.bills,x=>{
     const label=x.cancelled?" · Skipped":(x.is_overridden?" · One-time amount":"");
@@ -279,7 +271,7 @@ button.secondary{background:#e2e8f0;color:#17212b}
    const savings=list(p.savings,x=>"<li>"+escapeHtml(x.name)+" · "+dateLabel(x.date)+" · "+dollars(x.amount_cents)+"</li>");
    const debt=list(p.debt_events,x=>"<li>"+escapeHtml(x.debt_name)+" · "+dateLabel(x.date)+" · "+escapeHtml(x.type)+(x.actual?" (recorded)":" (forecast)")+" · "+dollars(x.amount_cents)+"</li>");
    const income=list(p.income_items,x=>"<li>"+escapeHtml(x.name)+" · "+dateLabel(x.date)+" · "+dollars(x.amount_cents)+"</li>");
-   const transactions=list(p.transactions,x=>"<li>"+dateLabel(x.date)+" · "+escapeHtml(x.description)+" · "+dollars(x.amount_cents)+" · "+escapeHtml(x.type)+"</li>");
+   const transactions=list(p.transactions,x=>"<li>"+dateLabel(x.recorded_date||x.date)+" · "+escapeHtml(x.description)+" · "+dollars(x.amount_cents)+" · "+escapeHtml(x.type)+"</li>");
    const current=p.is_current_period;
    const carry=p.required_ending_cash_cents;
    return "<article class='period"+(current?" current-period":"")+"' id='period-"+p.start_date+"'><div class='period-head'><div>"+
@@ -291,42 +283,49 @@ button.secondary{background:#e2e8f0;color:#17212b}
     "</details><details><summary>Debt minimums · "+dollars(p.debt_payments_cents)+"</summary>"+debt+
     "</details><details><summary>Future-dated ledger entries</summary>"+transactions+"</details></div></article>";
   }).join("");
-  document.querySelectorAll(".bill-override-edit").forEach(button=>button.addEventListener("click",async()=>{
-   const amount=prompt("New amount in dollars for "+button.dataset.dueDate+" only:",(Number(button.dataset.amount)/100).toFixed(2));
-   if(amount===null)return;
-   const parsed=Number(amount);
-   if(!Number.isFinite(parsed)||parsed<0){alert("Enter a valid non-negative amount.");return;}
-   try{
-    const response=await fetch("/api/bills/"+button.dataset.billId+"/occurrences/"+button.dataset.dueDate,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({amount_cents:Math.round(parsed*100),cancelled:false})});
-    const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not update bill occurrence.");await load();
-   }catch(error){alert(error.message);}
-  }));
-  document.querySelectorAll(".bill-override-cancel").forEach(button=>button.addEventListener("click",async()=>{
-   if(!confirm("Skip only the bill due "+button.dataset.dueDate+"?"))return;
-   try{
-    const response=await fetch("/api/bills/"+button.dataset.billId+"/occurrences/"+button.dataset.dueDate,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({cancelled:true})});
-    const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not cancel bill occurrence.");await load();
-   }catch(error){alert(error.message);}
-  }));
-  document.querySelectorAll(".bill-override-reset").forEach(button=>button.addEventListener("click",async()=>{
-   if(!confirm("Restore the recurring amount for "+button.dataset.dueDate+"?"))return;
-   try{
-    const response=await fetch("/api/bills/"+button.dataset.billId+"/occurrences/"+button.dataset.dueDate,{method:"DELETE"});
-    const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not restore bill occurrence.");await load();
-   }catch(error){alert(error.message);}
-  }));
   const count=report.unconfirmed_schedule_count;
-  $("status").textContent=count?count+" legacy scheduled entries await confirmation in Transactions.":"";
-  $("status").hidden=!count;
+  $("legacy").hidden=!count;
+  $("legacy-count").textContent=count+(count===1?" legacy entry awaits":" legacy entries await")+" confirmation.";
  }
- async function load(){
-  $("status").hidden=false;
-  $("status").textContent="Loading forecast…";
-  $("status").classList.remove("error");
-  try{const response=await fetch("/api/cash-flow/pay-periods");const data=await response.json();if(!response.ok)throw new Error(data.detail||"Forecast request failed");render(data);}
-  catch(error){$("status").textContent="Forecast unavailable: "+error.message;$("status").classList.add("error");}
+ async function load(message=""){
+  ui.feedback($("status"),message||"Loading forecast…");
+  try{
+   const data=await ui.request("/api/cash-flow/pay-periods");
+   render(data);
+   ui.feedback($("status"),message);
+  }catch(error){ui.feedback($("status"),"Forecast unavailable. "+error.message,true);}
  }
- $("refresh").addEventListener("click",load);
+ $("periods").addEventListener("click",async event=>{
+  const button=event.target.closest("button[data-bill-id]");
+  if(!button)return;
+  const day=dateLabel(button.dataset.dueDate);
+  const name=button.closest(".bill-line").querySelector("strong").textContent;
+  const endpoint="/api/bills/"+button.dataset.billId+"/occurrences/"+button.dataset.dueDate;
+  const edit=button.classList.contains("bill-override-edit");
+  const skip=button.classList.contains("bill-override-cancel");
+  const action=edit?"Save one-time amount":skip?"Skip this date":"Restore recurring amount";
+  const result=edit?await ui.dialog({
+   title:"Change one bill occurrence",description:name+" · due "+day+". The recurring schedule stays in place.",
+   fields:[ui.money("amount_cents","Amount for this date ($)",Number(button.dataset.amount))],
+   submitLabel:action,onSubmit:values=>ui.request(endpoint,{method:"PUT",data:{...values,cancelled:false}})
+  },button):await ui.confirmAction({
+   title:skip?"Skip one bill occurrence?":"Restore the recurring amount?",
+   description:name+" · due "+day+". This change applies to one date.",
+   submitLabel:action,destructive:skip,
+   onSubmit:()=>ui.request(endpoint,skip?{method:"PUT",data:{cancelled:true}}:{method:"DELETE"})
+  },button);
+  if(result){
+   await load(edit?"One-time amount saved.":skip?"Bill skipped for this date.":"Recurring amount restored.");
+   const replacement=Array.from($("periods").querySelectorAll("button[data-bill-id]")).find(entry=>
+    entry.dataset.billId===button.dataset.billId&&entry.dataset.dueDate===button.dataset.dueDate);
+   if(replacement){replacement.closest("details").open=true;replacement.focus({preventScroll:true});}
+  }
+ });
+ $("show-later").addEventListener("click",()=>{
+  showLater=!showLater;
+  render(currentReport);
+ });
+ $("refresh").addEventListener("click",()=>load());
  $("print").addEventListener("click",()=>window.print());
  load();
 })();

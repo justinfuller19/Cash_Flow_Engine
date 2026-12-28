@@ -135,7 +135,7 @@ button.secondary{background:#475569}button.danger{background:#b91c1c}
 .status{padding:12px;border-radius:9px;background:#e0f2fe;color:#075985}.error{background:#fee2e2;color:#991b1b}.status[hidden]{display:none}
 .item{padding:14px 0;border-top:1px solid #e2e8f0}.item:first-child{border-top:0}
 .detail{font-size:.9rem;color:#5c687a;margin:4px 0 10px}.actions{display:flex;flex-wrap:wrap;gap:8px}
-</style></head><body><main><a href="/">← Dashboard</a> · <a href="/transactions">Transactions</a><h1>Manage Categories</h1>
+</style></head><body><main><h1>Transaction categories</h1>
 <p class="muted">Create categories for income, expenses, and transfers. Renaming a category updates its existing transaction labels. Deleting a category reassigns its transactions to another category of the same type; transactions themselves are never deleted.</p>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <section class="card"><h2>Add category</h2><form id="create-form">
@@ -144,6 +144,7 @@ button.secondary{background:#475569}button.danger{background:#b91c1c}
 <div><button type="submit">Add category</button></div></form></section>
 <section class="card"><h2>Existing categories</h2><div id="categories">Loading…</div></section></main>
 <script>
+const ui=window.CashFlowUI;
 const box=document.getElementById("status");
 function message(text,error=false){box.textContent=text;box.classList.toggle("error",error);box.hidden=false;}
 async function api(url,options={}){const r=await fetch(url,{headers:{"Content-Type":"application/json"},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:"Please check your entries.");return d;}
@@ -152,15 +153,36 @@ function title(value){return value.split(" ").map(w=>w.charAt(0).toUpperCase()+w
 async function refresh(){const rows=await api("/api/categories");const root=document.getElementById("categories");root.replaceChildren();
 if(!rows.length){root.appendChild(el("p","muted","No categories yet."));return;}
 for(const category of rows){const item=el("div","item");item.appendChild(el("strong","",title(category.name)));item.appendChild(el("div","detail",title(category.transaction_type)));
-const actions=el("div","actions");const rename=el("button secondary","","Rename");rename.type="button";rename.addEventListener("click",async()=>{const name=prompt("New category name:",title(category.name));if(name===null)return;try{await api("/api/categories/"+category.id,{method:"PATCH",body:JSON.stringify({name})});await refresh();message("Category renamed; existing transactions were updated.");}catch(e){message(e.message,true);}});
-actions.appendChild(rename);
-const remove=el("button danger","","Delete");remove.type="button";remove.disabled=category.name==="other";
-remove.title=remove.disabled?"The Other category is required as a safe fallback":"Delete and reassign existing transactions";
-remove.addEventListener("click",async()=>{try{const candidates=rows.filter(x=>x.transaction_type===category.transaction_type&&x.id!==category.id);if(!candidates.length)throw Error("Add another category of this type before deleting this one.");
-const options=candidates.map((x,i)=>(i+1)+". "+title(x.name)).join("\n");const selected=prompt("Transactions in this category will be reassigned. Choose a replacement by number:\n"+options,"1");if(selected===null)return;const index=Number(selected)-1;if(!Number.isInteger(index)||index<0||index>=candidates.length)throw Error("Choose a valid replacement number.");
-if(!confirm("Delete "+title(category.name)+" and move its transactions to "+title(candidates[index].name)+"?"))return;
-await api("/api/categories/"+category.id,{method:"DELETE",body:JSON.stringify({replacement_category_id:candidates[index].id})});await refresh();message("Category deleted; transaction history was preserved.");}catch(e){message(e.message,true);}});
-actions.appendChild(remove);item.appendChild(actions);root.appendChild(item);}}
+const actions=el("div","actions");
+const rename=el("button","cfe-secondary","Rename");rename.type="button";
+rename.addEventListener("click",async event=>{
+  const saved=await ui.dialog({
+    title:"Rename " + title(category.name),
+    description:"Existing transactions will use the new category name.",
+    fields:[{name:"name",label:"Category name",value:category.name,maxLength:40,required:true,full:true}],
+    onSubmit:values=>ui.request("/api/categories/"+category.id,{method:"PATCH",data:values})
+  },event.currentTarget);
+  if(saved)await ui.refreshAfterSave(refresh,box,"Category renamed; existing transactions were updated.");
+});
+actions.append(rename);
+if (category.name !== "other") {
+  const remove=el("button","cfe-secondary","Delete");
+  remove.type="button";
+  remove.addEventListener("click",async event=>{
+    const candidates=rows.filter(row=>row.transaction_type===category.transaction_type&&row.id!==category.id);
+    const saved=await ui.dialog({
+      title:"Delete " + title(category.name) + "?",
+      description:"Choose the category that will receive these transactions. Your transaction history stays in the ledger.",
+      fields:[{name:"replacement_category_id",label:"Move transactions to",type:"select",required:true,full:true,parse:Number,
+        options:[{value:"",label:"Choose a replacement"},...candidates.map(row=>({value:row.id,label:title(row.name)}))]}],
+      submitLabel:"Delete and reassign",destructive:true,
+      onSubmit:values=>ui.request("/api/categories/"+category.id,{method:"DELETE",data:values})
+    },event.currentTarget);
+    if(saved)await ui.refreshAfterSave(refresh,box,"Category deleted; transactions were reassigned.");
+  });
+  actions.append(remove);
+}
+item.append(actions);root.append(item);}}
 document.getElementById("create-form").addEventListener("submit",async(e)=>{e.preventDefault();const form=e.currentTarget;try{await api("/api/categories",{method:"POST",body:JSON.stringify({name:form.elements.name.value,transaction_type:form.elements.transaction_type.value})});form.reset();await refresh();message("Category added.");}catch(err){message(err.message,true);}});
 refresh().catch(e=>message("Could not load categories: "+e.message,true));
 </script></body></html>"""

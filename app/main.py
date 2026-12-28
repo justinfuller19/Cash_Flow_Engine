@@ -24,7 +24,7 @@ from .household import router as household_router
 from .security import remote_access_guard
 from .auth import (household_auth_guard, initialize_auth_database, login_page, register_page, login_route, register_route, logout_route, account_page, account_update_route)
 from .ui_refresh import enhance_html
-from .brand import BRAND_LOGO_IMG, BRAND_LOGO_PATH, BRAND_LOGO_URL
+from .brand import BRAND_LOGO_PATH, BRAND_LOGO_URL
 
 
 @asynccontextmanager
@@ -79,7 +79,9 @@ async def refresh_html_pages(request: Request, call_next):
             media_type=response.headers.get("content-type", "text/html"),
             background=response.background,
         )
-    html = enhance_html(html, include_navigation=request.url.path not in {"/login", "/register"})
+    html = enhance_html(
+        html, include_navigation=request.url.path not in {"/login", "/register"}, current_path=request.url.path
+    )
     headers = {
         key: value for key, value in response.headers.items()
         if key.lower() not in {"content-length", "content-encoding"}
@@ -147,6 +149,13 @@ def legacy_brand_logo():
     return RedirectResponse(BRAND_LOGO_URL)
 
 
+@app.get("/ui/{asset}", include_in_schema=False)
+def ui_script(asset: str):
+    if asset not in {"interface.js", "dashboard.js", "transactions.js"}:
+        raise HTTPException(status_code=404)
+    return FileResponse(BRAND_LOGO_PATH.parent / asset, media_type="application/javascript")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "app": "CashFlow Engine"}
@@ -156,179 +165,73 @@ def health():
 def home():
     return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CashFlow Engine</title><style>
-:root{font-family:system-ui,sans-serif;color:#18212f;background:#f3f6fa}*{box-sizing:border-box}
-body{margin:0;padding:24px 14px 48px}main{max-width:1100px;margin:auto}
-h1{margin:0 0 8px;color:#155e75}h2{font-size:1.12rem;margin:0 0 12px}
-p{line-height:1.5}.muted{color:#5b6678}a{color:#0e7490;font-weight:650;text-decoration:none}
-.app-header{background:linear-gradient(135deg,#e8f6f3,#f7fbfa);color:#173642;padding:22px max(18px,calc((100% - 1100px)/2));margin:-24px -14px 28px;box-shadow:0 8px 24px #173d440d;border-bottom:1px solid #dcebe8}
-.brand-row{max-width:1100px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
-.brand{margin:0;color:#173f48;font-size:1.55rem;letter-spacing:-.035em}
-.account-links{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.account-links a{color:#205d63;padding:8px 11px;border:1px solid #b5d4d1;border-radius:8px;font-size:.9rem}
-nav{max-width:1100px;margin:22px auto 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
-.nav-group{min-width:0;padding:12px;background:#174b59;border:1px solid #316775;border-radius:12px}
-.nav-label{display:block;color:#b7d3da;font-size:.72rem;font-weight:800;text-transform:uppercase;letter-spacing:.09em;margin:0 0 8px}
-.nav-links{display:flex;flex-wrap:wrap;gap:6px}
-nav a{display:inline-flex;align-items:center;min-height:36px;background:transparent;color:#f8fafc;padding:8px 10px;border-radius:7px;font-size:.88rem;font-weight:650}
-nav a:hover,nav a:focus-visible{background:#286777;outline:2px solid #a5f3fc;outline-offset:1px}
-nav a[aria-current="page"]{background:#cffafe;color:#164e63}
-@media(max-width:760px){.app-header{padding:18px 14px;margin:-24px -14px 24px}nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.nav-group{padding:10px}.nav-links{gap:4px}nav a{padding:8px;font-size:.84rem}}
-@media(max-width:600px){.app-header{margin-inline:-12px}}
-@media(max-width:420px){nav{grid-template-columns:1fr}.brand-row{align-items:flex-start}.account-links{width:100%}}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
-.card{background:white;padding:20px;border-radius:15px;box-shadow:0 8px 28px #172b4d0d;min-width:0}
-.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}
-.metric{background:white;padding:14px;border-radius:12px}.metric span{display:block;color:#5b6678;font-size:.9rem}
-.metric strong{display:block;font-size:1.25rem;color:#155e75;margin-top:4px}
-.metric small{display:block;margin-top:7px;color:#415863}.dashboard-cash{margin:18px 0}.dashboard-cash summary{cursor:pointer;font-weight:750;color:#155e75}.dashboard-cash[open] summary{margin-bottom:10px}
-#metrics{grid-template-columns:2fr 1fr 1fr}#metrics .cfe-safe-hero{grid-column:auto;grid-row:auto}
-@media(max-width:700px){#metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#metrics .cfe-safe-hero{grid-column:1/-1}}
-.list{list-style:none;padding:0;margin:0}.list li{padding:10px 0;border-top:1px solid #e5eaf0;overflow-wrap:anywhere}
-.list li:first-child{border-top:0}.item-title{font-weight:700}.detail{font-size:.9rem;color:#5b6678;margin-top:3px}
-.status{padding:12px;border-radius:9px;background:#e0f2fe;color:#075985}.error{background:#fee2e2;color:#991b1b}.status[hidden]{display:none}
-.progress{height:7px;background:#e2e8f0;border-radius:7px;overflow:hidden;margin-top:7px}.fill{height:100%;background:#0e7490}
-</style></head><body><main>
-<header class="app-header">
-<div class="brand-row">
-<div class="cfe-brand-lockup">""" + BRAND_LOGO_IMG + """</div>
-<div class="account-links"><a href="/account">Account settings</a><a href="/logout">Log out</a></div>
-</div>
-<nav aria-label="Main navigation">
-<section class="nav-group"><span class="nav-label">Overview</span><div class="nav-links"><a href="/" aria-current="page">Dashboard</a><a href="/pay-periods">Pay-period forecast</a></div></section>
-<section class="nav-group"><span class="nav-label">Plan & Budget</span><div class="nav-links"><a href="/setup">Household & income</a><a href="/bills">Bills & debt</a><a href="/savings">Savings goals</a></div></section>
-<section class="nav-group"><span class="nav-label">Track Activity</span><div class="nav-links"><a href="/checklist">Payday checklist</a><a href="/transactions">Transactions</a></div></section>
-<section class="nav-group"><span class="nav-label">Manage</span><div class="nav-links"><a href="/settings-data">Settings & data</a><a href="/docs">API docs</a></div></section>
-</nav>
-</header>
+<title>Cash overview · CashFlow Engine</title>
+<style>
+body{padding:24px 18px 48px}.dashboard{max-width:1180px}
+.dashboard h1{margin:0 0 18px}.dashboard h2{margin:0}.dashboard p{margin:7px 0}
+.dashboard .metrics{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);margin:0 0 16px;gap:14px}
+.dashboard-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.dashboard-metrics .dashboard-current{grid-column:1/-1}
+.dashboard-hero{padding:clamp(20px,3vw,32px);background:#e4f4eb;border-color:#bcded0;display:flex;flex-direction:column}
+.dashboard-hero>strong{font-size:clamp(2.65rem,6vw,4rem);line-height:1.1;color:#165a45}
+.dashboard-hero .cfe-actions{margin-top:auto;padding-top:16px}
+.dashboard-hero .cfe-actions a{width:auto}
+.dashboard-hero .dashboard-badge{width:max-content;color:#205a4a;background:#d1eadf;padding:2px 9px;border-radius:20px}
+.dashboard-metrics small{display:block;margin-top:4px;font-size:.85rem}
+.dashboard-balance-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.dashboard-balance-heading button{font-size:.86rem;min-height:36px}
+.dashboard-grid{display:grid;grid-template-columns:minmax(0,1.28fr) minmax(0,1fr);gap:16px;align-items:start}
+.dashboard-stack{display:grid;gap:16px}.dashboard-list{list-style:none;padding:0;margin:8px 0 0}
+.dashboard-list li{padding:10px 0;border-top:1px solid #e1ebec;overflow-wrap:anywhere}
+.dashboard-list li:first-child{border-top:0}
+.dashboard-row{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.dashboard-row small{display:block;margin-top:2px}.dashboard-row>strong{flex:none;font-variant-numeric:tabular-nums}
+.dashboard-row a{white-space:nowrap;font-size:.89rem}.dashboard-inflow{color:#17654e}
+.dashboard-attention{color:#85500b!important}.dashboard .cfe-forecast-warning ul{padding-left:20px;margin:5px 0 0}
+.dashboard section article{min-width:0}.dashboard .status{padding:12px;margin:0 0 14px}
+.dashboard-review{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+@media(max-width:720px){.dashboard .metrics,.dashboard-grid{grid-template-columns:minmax(0,1fr)}
+.dashboard h1{margin-bottom:12px}.dashboard-hero .cfe-actions a{flex:1 1 auto}}
+</style></head><body><main class="dashboard">
 <h1>Cash overview</h1>
-<div id="status" class="status" role="status" aria-live="polite" hidden></div>
-<div id="metrics" class="metrics" aria-label="Cash overview"></div>
+<div id="status" class="status" role="status" hidden></div>
+<section class="metrics" id="metrics" aria-label="Cash and reserves">
+<article class="metric dashboard-hero">
+<div class="cfe-section-header"><h2>Safe to spend</h2><span class="dashboard-badge" id="forecast-badge">Forecast</span></div>
+<strong id="safe-cash">—</strong><p id="safe-note" class="muted">Calculating your spending limit…</p>
+<div class="cfe-actions"><a class="cfe-button" href="/transactions?record=expense">Record spending</a>
+<a class="cfe-secondary" href="/transactions?record=income">Record income</a></div>
+</article>
+<div class="dashboard-metrics">
+<article class="metric dashboard-current"><div class="dashboard-balance-heading"><div><span id="cash-label">Current cash</span>
+<strong id="cash-now">—</strong></div><button class="cfe-secondary" type="button" id="confirm-cash">Confirm cash</button></div>
+<small class="muted" id="cash-source"></small></article>
+<article class="metric"><span>Cash to keep</span><strong id="reserved-cash">—</strong>
+<small class="muted">Protected for forecast commitments.</small></article>
+<article class="metric"><span>Period-end buffer</span><strong id="buffer-cash">—</strong>
+<small><a href="/pay-period-settings">Change buffer</a></small></article>
+</div></section>
 <section id="cfe-forecast-warning" class="cfe-forecast-warning" aria-live="polite" hidden>
-<div><strong>Forecast needs attention</strong><span id="forecast-warning-message"></span></div><a href="/pay-periods#forecast-warnings">Review forecast</a>
-</section>
-<details class="card dashboard-cash" id="dashboard-cash-confirmation">
-<summary>Confirm cash on hand</summary>
-<p class="muted">Enter the balance you can verify on the selected date. Leave the box clear if any scheduled activity for that date is still pending.</p>
-<form id="dashboard-cash-snapshot-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end">
-<div><label for="dashboard-cash-amount">Cash on hand ($)</label><input id="dashboard-cash-amount" name="amount" type="number" step="0.01" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
-<div><label for="dashboard-cash-week">As-of date</label><input id="dashboard-cash-week" name="effective_week" type="date" required style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit"></div>
-<label><input name="scheduled_included" type="checkbox" style="width:auto"> This balance includes all scheduled income and payments for that date</label>
-<div><button type="submit">Confirm cash balance</button></div>
-</form>
-<p id="dashboard-cash-snapshot-status" class="muted" role="status">Loading cash confirmation…</p>
-</details>
-<div class="grid">
-<section class="card"><h2>Next pay period</h2><div id="pay-period-summary">Loading forecast…</div><p><a href="/pay-periods">View all pay periods</a></p></section>
-<section class="card"><h2>Next paydays</h2><ul id="paydays" class="list"><li class="muted">Loading…</li></ul></section>
-<section class="card"><h2>Bills left in the next 30 days</h2><ul id="bills" class="list"><li class="muted">Loading…</li></ul></section>
-<section class="card"><h2>Debt payments · 30 days</h2><ul id="debts" class="list"><li class="muted">Loading…</li></ul></section>
-<section class="card"><h2>Extra debt payments</h2>
-<p class="muted">Choose how to use your safe cash. Any extra payment uses the same money as discretionary spending.</p>
-<ul id="extra-debt" class="list"></ul><a href="/pay-period-settings">Change payment order</a></section>
-<section class="card"><h2>Savings progress</h2><ul id="goals" class="list"><li class="muted">Loading…</li></ul></section>
-<section class="card"><h2>This week’s checklist</h2><p id="checklist-summary" class="muted">Loading checklist…</p><a href="/checklist">Review payday actions →</a></section>
-<section class="card"><h2>Recent transactions</h2><ul id="transactions" class="list"><li class="muted">Loading…</li></ul><a href="/transactions">Record or review transactions →</a></section>
-</div></main>
-<script>
-const statusBox=document.getElementById("status");
-function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=txt;return n;}
-function dollars(cents){return new Intl.NumberFormat(undefined,{style:"currency",currency:"USD"}).format(cents/100);}
-async function api(url){const r=await fetch(url);const d=await r.json().catch(()=>({}));if(!r.ok)throw Error("Could not load dashboard data.");return d;}
-function renderList(id,items,empty,make){const list=document.getElementById(id);list.replaceChildren();if(!items.length){list.appendChild(el("li","muted",empty));return;}for(const item of items){const li=el("li","");make(li,item);list.appendChild(li);}}
-function shortDate(value){const [year,month,day]=value.split("-").map(Number);return new Date(year,month-1,day).toLocaleDateString(undefined,{month:"short",day:"numeric"});}
-async function load(){
-let payPeriodForecast=null;try{payPeriodForecast=await api("/api/cash-flow/pay-periods");}catch(error){}
-const d=await api("/api/dashboard");
-const metrics=document.getElementById("metrics");metrics.replaceChildren();
-const metricValues=payPeriodForecast?[
-["Safe to spend",dollars(payPeriodForecast.safe_to_spend_cents),"cfe-safe-hero",payPeriodForecast.cash_baseline_confirmed?"After bills, debt minimums, buffer, and goal plans.":"Confirm a cash snapshot to calculate a spending limit."],
-[payPeriodForecast.cash_baseline_confirmed?"Current cash":"Estimated current cash",dollars(payPeriodForecast.current_cash_cents)],
-["Cash to keep",dollars(payPeriodForecast.reserved_cash_cents),"","Period-end buffer: "+dollars(payPeriodForecast.end_of_period_target_cents)]
-]:[["Pay-period forecast","Unavailable"]];
-for(const [label,value,kind,note] of metricValues){
-const card=el("div",kind?"metric "+kind:"metric","");card.append(el("span","",label),el("strong","",value));
-if(note)card.appendChild(el("small","",note));metrics.appendChild(card);
-}
-const warnings=payPeriodForecast?.warnings||[];
-const firstBill=warnings.find(w=>w.type==="bill_underfunded"||w.type==="debt_minimum_underfunded");
-const warningBox=document.getElementById("cfe-forecast-warning");
-warningBox.hidden=!warnings.length;
-document.getElementById("forecast-warning-message").textContent=firstBill?
-firstBill.name+" due "+shortDate(firstBill.due_date)+" is short "+dollars(firstBill.shortfall_cents)+".":
-warnings.length+" forecast "+(warnings.length===1?"warning.":"warnings.");
-renderList("paydays",d.next_paydays,"No upcoming paydays found.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · "+dollars(x.amount_cents)));li.appendChild(el("div","detail",x.date));});
-const calendarEnd=new Date();calendarEnd.setDate(calendarEnd.getDate()+30);
-const cutoff=calendarEnd.getFullYear()+"-"+String(calendarEnd.getMonth()+1).padStart(2,"0")+"-"+String(calendarEnd.getDate()).padStart(2,"0");
-const upcomingBills=payPeriodForecast?.periods.flatMap(p=>p.bills)
- .filter(bill=>!bill.cancelled&&bill.amount_cents>0&&bill.due_date<=cutoff)
- .sort((a,b)=>a.due_date.localeCompare(b.due_date))||[];
-renderList("bills",upcomingBills,payPeriodForecast?"No unpaid bills in the forecast for the next 30 days.":"Bill forecast unavailable.",(li,x)=>{
- li.appendChild(el("div","item-title",x.name+" · "+dollars(x.amount_cents)+" left"));
- li.appendChild(el("div","detail",shortDate(x.due_date)+(x.paid_amount_cents?" · "+dollars(x.paid_amount_cents)+" recorded":"")+(x.autopay?" · Autopay":"")));
-});
-renderList("debts",d.upcoming_debts,"No debt minimums left in the next 30 days.",(li,x)=>{li.appendChild(el("div","item-title",x.name+" · "+dollars(x.minimum_payment_cents)+" left"));li.appendChild(el("div","detail",shortDate(x.date)));});
-renderList("extra-debt",payPeriodForecast?.extra_debt_recommendations||[],"No extra payment recommended.",(li,x)=>{
- li.appendChild(el("div","item-title",x.name+" · up to "+dollars(x.amount_cents)));
- const record=el("a","","Record a payment you made");
- record.href="/transactions?extra_debt="+x.debt_id+"&amount="+x.amount_cents;
- li.appendChild(record);
-});
-const currentSavings=payPeriodForecast?.periods.find(p=>p.is_current_period)?.savings||[];
-renderList("goals",d.savings_goals,"No active savings goals.",(li,x)=>{const ongoing=x.target_amount_cents===0;const savedText=ongoing?dollars(x.current_balance_cents)+" saved · ongoing":dollars(x.current_balance_cents)+" / "+dollars(x.target_amount_cents);li.appendChild(el("div","item-title",x.name+" · "+savedText));li.appendChild(el("div","detail",(ongoing?"Ongoing savings":x.progress_percent+"% saved")+(ongoing?" · "+dollars(x.contribution_per_period_cents||0)+" per pay period":" · "+dollars(currentSavings.find(goal=>goal.goal_id===x.id)?.amount_cents||0)+" planned this period")));if(!ongoing){const track=el("div","progress","");const fill=el("div","fill","");fill.style.width=x.progress_percent+"%";track.appendChild(fill);li.appendChild(track);}});
-
-document.getElementById("checklist-summary").textContent=d.pending_checklist_count?d.pending_checklist_count+" pending or attention-needed action(s).":"No pending checklist actions.";
-renderList("transactions",d.recent_transactions,"No transactions recorded yet.",(li,x)=>{const sign=x.amount_cents<0?"−":"";li.appendChild(el("div","item-title",x.description+" · "+sign+dollars(Math.abs(x.amount_cents))));li.appendChild(el("div","detail",x.transaction_date+" · "+x.category+(x.account_name?" · "+x.account_name:"")));});
-const root=document.getElementById("pay-period-summary");root.replaceChildren();
-if(payPeriodForecast){
-const next=payPeriodForecast.periods.find(p=>!p.is_current_period);
-root.appendChild(el("div","detail","Cash protection checked through "+payPeriodForecast.horizon_end+"."));
-if(next){
- root.appendChild(el("div","item-title","Starts "+shortDate(next.start_date)));
- root.appendChild(el("div","detail",dollars(next.income_cents)+" income · "+dollars(next.outflow_cents)+" planned out"));
-}else{root.appendChild(el("div","detail","No upcoming pay period in the forecast."));}
-}else{root.textContent="Pay-period forecast unavailable.";}
-}
-function localDateInput(today=new Date()){
-  return today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
-}
-async function loadCashSnapshotControl(){
-  const settings=await api("/api/household/settings");
-  if(!settings.starting_cash_effective_week||location.hash==="#dashboard-cash-snapshot-form"){
-    document.getElementById("dashboard-cash-confirmation").open=true;
-  }
-  const amount=document.getElementById("dashboard-cash-amount");
-  const week=document.getElementById("dashboard-cash-week");
-  const today=localDateInput();
-  week.value=today;week.max=today;
-  amount.value="";
-  const status=document.getElementById("dashboard-cash-snapshot-status");
-  if(settings.starting_cash_confirmed_at){
-    status.textContent="Last confirmed "+settings.starting_cash_confirmed_at+" · as of "+settings.starting_cash_effective_week+(settings.starting_cash_is_stale?" · OUT OF DATE — please confirm the current balance.":".");
-    status.style.color=settings.starting_cash_is_stale?"#b91c1c":"#166534";
-  }else{
-    status.textContent="No cash snapshot has been confirmed. Enter the balance and date to establish your first snapshot.";
-    status.style.color="#b91c1c";
-  }
-}
-document.getElementById("dashboard-cash-snapshot-form").addEventListener("submit",async event=>{
-  event.preventDefault();const form=event.currentTarget;const button=form.querySelector("button");button.disabled=true;
-  const status=document.getElementById("dashboard-cash-snapshot-status");
-  try{
-    const amount=Number(form.elements.amount.value);
-    if(!Number.isFinite(amount))throw Error("Enter a valid balance.");
-    const response=await fetch("/api/household/settings",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({starting_cash_cents:Math.round((amount+Number.EPSILON)*100),starting_cash_as_of_date:form.elements.effective_week.value,starting_cash_includes_scheduled_activity:form.elements.scheduled_included.checked})});
-    const data=await response.json().catch(()=>({}));
-    if(!response.ok)throw Error(data.detail||"Could not confirm the cash balance.");
-    status.textContent="Cash balance confirmed as of "+data.starting_cash_as_of_date+".";
-    status.style.color="#166534";
-    await load();await loadCashSnapshotControl();
-  }catch(error){status.textContent=error.message;status.style.color="#b91c1c";}
-  finally{button.disabled=false;}
-});
-load().catch(e=>{statusBox.textContent=e.message;statusBox.classList.add("error");statusBox.hidden=false;});
-loadCashSnapshotControl().catch(e=>{const s=document.getElementById("dashboard-cash-snapshot-status");s.textContent="Cash confirmation unavailable: "+e.message;s.style.color="#b91c1c";});
-</script></body></html>"""
+<div><strong>Forecast needs attention</strong><ul id="forecast-warning-list"></ul></div>
+<a href="/pay-periods#forecast-warnings" id="forecast-warning-link">Review forecast</a></section>
+<section id="reconcile" class="cfe-forecast-warning" hidden>
+<p id="reconcile-copy"></p><a href="/transactions?filter=review">Review legacy entries</a></section>
+<div class="dashboard-grid">
+<div class="dashboard-stack">
+<section class="card"><div class="cfe-section-header"><h2>Upcoming cash activity</h2><a href="/pay-periods">View forecast</a></div>
+<p class="muted" id="horizon"></p><ul id="upcoming" class="dashboard-list"><li class="muted">Loading…</li></ul></section>
+<section class="card"><div class="cfe-section-header"><h2>Recently recorded</h2><a href="/transactions">View activity</a></div>
+<ul id="transactions" class="dashboard-list"><li class="muted">Loading…</li></ul></section>
+</div>
+<div class="dashboard-stack">
+<section class="card dashboard-review"><div><h2>Payday checklist</h2><p id="checklist-summary" class="muted">Loading…</p></div>
+<a class="cfe-secondary" href="/checklist">Review actions</a></section>
+<section class="card"><div class="cfe-section-header"><h2>Savings goals</h2><a href="/savings">Manage goals</a></div>
+<ul id="goals" class="dashboard-list"><li class="muted">Loading…</li></ul></section>
+<section class="card"><h2>Extra debt payments</h2><p class="muted">Extra payments use the same cash as discretionary spending.</p>
+<ul id="extra-debt" class="dashboard-list"></ul><a href="/pay-period-settings">Change payment order</a></section>
+</div></div>
+</main><script src="/ui/dashboard.js"></script></body></html>"""
 
 
 @app.get("/setup", response_class=HTMLResponse)
@@ -340,7 +243,7 @@ def household_setup():
 :root{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172033;background:#f3f6fa;font-synthesis:none}
 *{box-sizing:border-box}body{margin:0;padding:24px 16px 48px}main{max-width:1050px;margin:0 auto}
 header{margin:0 0 24px}h1{margin:0;color:#155e75;font-size:clamp(1.8rem,4vw,2.4rem)}h2{margin-top:0;font-size:1.2rem}
-p{line-height:1.5}.muted{color:#5c687a}.back{color:#0e7490;font-weight:650;text-decoration:none;display:inline-block;margin-bottom:12px}
+p{line-height:1.5}.muted{color:#5c687a}
 .layout{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:18px}
 .card{background:white;border-radius:16px;padding:22px;box-shadow:0 8px 28px #172b4d0d;min-width:0}
 label{display:block;font-size:.92rem;font-weight:650;margin:13px 0 6px}input,select{width:100%;padding:11px 12px;border:1px solid #cbd5e1;border-radius:9px;font:inherit;background:white;color:inherit}
@@ -351,19 +254,10 @@ button:hover{background:#155e75}button:focus-visible,input:focus-visible,select:
 .item-title{font-weight:700}.item-detail{font-size:.9rem;color:#5c687a;margin-top:3px}.empty{color:#64748b;font-style:italic}.small-button{margin:8px 8px 0 0;padding:7px 10px;font-size:.88rem}
 @media(max-width:480px){body{padding:16px 10px 32px}.card{padding:17px}}
 </style></head><body><main>
-<header><a class="back" href="/">← Dashboard</a><h1>Household Setup</h1>
-<p class="muted">Start by adding the people in your household and their take-home pay. Amounts are saved as cents in your local SQLite database.</p></header>
+<header class="cfe-section-header"><div><h1>Household &amp; income</h1>
+<p class="muted">Set up the people and paychecks used by your forecast.</p></div><a class="cfe-secondary" href="/?confirm_cash=1">Confirm cash on Home</a></header>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <div class="layout">
-<section class="card"><h2>Starting cash</h2><p class="muted">Confirm the cash balance you can verify for the date you select.</p>
-<p id="cash-confirmation-status" class="muted" role="status">Loading cash confirmation…</p>
-<form id="settings-form">
-<label for="settings-cash">Cash on hand ($)</label><input id="settings-cash" name="starting_cash" type="number" step="0.01" value="0.00" inputmode="decimal" required>
-<label for="settings-cash-week">As-of date</label><input id="settings-cash-week" name="starting_cash_as_of_date" type="date" required>
-<p class="muted">Confirm again if the balance is more than 10 days old.</p>
-<label><input name="scheduled_included" type="checkbox" style="width:auto"> This balance includes all scheduled income and payments for that date</label>
-<button type="submit">Save household settings</button></form>
-</section>
 <section class="card"><h2>Household members</h2><p class="muted">Add the people in your household. Income sources are linked to a member below.</p>
 <form id="person-form">
 <label for="person-name">Name</label><input id="person-name" name="name" maxlength="120" autocomplete="name" required>
@@ -371,7 +265,7 @@ button:hover{background:#155e75}button:focus-visible,input:focus-visible,select:
 <ul id="people-list" class="list" aria-label="Saved household members"><li class="empty">Loading members…</li></ul>
 </section>
 <section class="card"><h2>Income sources</h2><p class="muted">Record net take-home pay and the next expected payday.</p>
-<form id="income-form">
+<details class="cfe-add-form"><summary>Add an income source</summary><form id="income-form">
 <label for="income-person">Household member</label><select id="income-person" name="person_id" required><option value="">Add a member first</option></select>
 <label for="income-name">Income source</label><input id="income-name" name="name" maxlength="120" placeholder="e.g. Main paycheck" required>
 <label for="income-amount">Net amount per paycheck ($)</label><input id="income-amount" name="amount" type="number" min="0" step="0.01" inputmode="decimal" required>
@@ -380,12 +274,13 @@ button:hover{background:#155e75}button:focus-visible,input:focus-visible,select:
 <label for="income-next">Next payday</label><input id="income-next" name="next_payday" type="date" required>
 <label for="income-end">Last payday (optional)</label><input id="income-end" name="end_date" type="date"><p class="muted">Leave blank if this income is expected to continue indefinitely.</p>
 <label><input id="income-active" name="active" type="checkbox" checked style="width:auto;margin-right:8px">This income is active</label>
-<button type="submit">Add income source</button></form>
+<button type="submit">Add income source</button></form></details>
 <ul id="income-list" class="list" aria-label="Saved income sources"><li class="empty">Loading income sources…</li></ul>
 </section></div>
 <p class="muted">Continue with Bills & Debt, Savings Goals, or your automatically generated Checklist. This screen does not connect to your bank or move money.</p>
 </main>
 <script>
+const ui = window.CashFlowUI;
 const statusBox = document.getElementById("status");
 const peopleList = document.getElementById("people-list");
 const incomeList = document.getElementById("income-list");
@@ -428,14 +323,17 @@ function addSmallButton(parent, label, onClick, secondary = false) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "small-button";
-  if (secondary) button.style.background = "#475569";
+  if (secondary) button.classList.add("cfe-secondary");
   button.textContent = label;
-  button.addEventListener("click", onClick);
+  button.addEventListener("click", event => {
+    Promise.resolve(onClick(event)).catch(error => showStatus(error.message, true));
+  });
   parent.appendChild(button);
   return button;
 }
 function renderPeople() {
   peopleList.replaceChildren();
+  const selectedPerson = personSelect.value;
   personSelect.replaceChildren();
   const activePeople = people.filter((person) => person.active);
   const placeholder = document.createElement("option");
@@ -445,15 +343,13 @@ function renderPeople() {
   for (const person of people) {
     const item = document.createElement("li");
     addText(item, "div", "item-title", person.name + (person.active ? "" : " · inactive"));
-    addSmallButton(item, "Edit member", async () => {
-      const name = prompt("Household member name:", person.name);
-      if (name === null) return;
-      try {
-        await api("/api/people/" + person.id, {method:"PATCH", body:JSON.stringify({
-          name:name.trim()
-        })});
-        await refresh(); showStatus("Household member updated.");
-      } catch (error) { showStatus(error.message, true); }
+    addSmallButton(item, "Edit member", async (event) => {
+      const saved = await ui.dialog({
+        title:"Edit household member",
+        fields:[{name:"name", label:"Name", value:person.name, maxLength:120, required:true, full:true}],
+        onSubmit:values => ui.request("/api/people/" + person.id, {method:"PATCH", data:values})
+      }, event.currentTarget);
+      if (saved) await ui.refreshAfterSave(refresh,statusBox,"Household member updated.");
     }, true);
     addSmallButton(item, person.active ? "Deactivate member" : "Reactivate member", async () => {
       try {
@@ -461,12 +357,14 @@ function renderPeople() {
         await refresh(); showStatus("Household member status updated.");
       } catch (error) { showStatus(error.message, true); }
     }, true);
-    addSmallButton(item, "Delete member", async () => {
-      if (!confirm("Permanently delete " + person.name + "? This also deletes their income sources. Saved plans and transactions remain.")) return;
-      try {
-        await api("/api/people/" + person.id, {method:"DELETE"});
-        await refresh(); showStatus("Household member deleted.");
-      } catch (error) { showStatus(error.message, true); }
+    addSmallButton(item, "Delete member", async (event) => {
+      const deleted = await ui.confirmAction({
+        title:"Delete " + person.name + "?",
+        description:"This removes the household member and their income sources. Recorded transactions and saved plans remain.",
+        submitLabel:"Delete member", destructive:true,
+        onSubmit:() => ui.request("/api/people/" + person.id, {method:"DELETE"})
+      }, event.currentTarget);
+      if (deleted) await ui.refreshAfterSave(refresh,statusBox,"Household member deleted.");
     }, true);
     peopleList.appendChild(item);
     if (person.active) {
@@ -476,6 +374,8 @@ function renderPeople() {
       personSelect.appendChild(option);
     }
   }
+  if (activePeople.some(person => String(person.id) === selectedPerson)) personSelect.value = selectedPerson;
+  else if (activePeople.length === 1) personSelect.value = String(activePeople[0].id);
   if (!people.length) emptyList(peopleList, "No household members yet.");
 }
 function renderIncome(incomes) {
@@ -487,53 +387,62 @@ function renderIncome(incomes) {
     addText(item, "div", "item-detail", (person ? person.name : "Unknown member") + " · " +
       income.frequency + " · next payday " + income.next_payday +
       (income.end_date ? " · ends " + income.end_date : " · no end date") + (income.active ? "" : " · inactive"));
-    addSmallButton(item, "Edit income", async () => {
-      const name = prompt("Income source name:", income.name);
-      if (name === null) return;
-      const amount = prompt("Net amount per paycheck in dollars:", (income.net_amount_cents / 100).toFixed(2));
-      if (amount === null) return;
-      const frequency = prompt("Frequency (weekly, biweekly, semimonthly, monthly, irregular):", income.frequency);
-      if (frequency === null) return;
-      const nextPayday = prompt("Next payday YYYY-MM-DD:", income.next_payday);
-      if (nextPayday === null) return;
-      const endDate = prompt("Last scheduled payday YYYY-MM-DD (leave blank for no end date):", income.end_date || "");
-      if (endDate === null) return;
-      try {
-        await api("/api/income-sources/" + income.id, {method:"PATCH", body:JSON.stringify({
-          name:name.trim(), net_amount_cents:centsFromInput(amount),
-          frequency:frequency.trim(), next_payday:nextPayday,
-          end_date:endDate.trim() || null
-        })});
-        await refresh(); showStatus("Income source updated.");
-      } catch (error) { showStatus(error.message, true); }
+    const endpoint = "/api/income-sources/" + income.id;
+    const overridesEndpoint = endpoint + "/amount-overrides";
+    addSmallButton(item, "Edit income", async (event) => {
+      const frequencies = Array.from(document.getElementById("income-frequency").options,
+        option => ({value:option.value, label:option.textContent}));
+      const saved = await ui.dialog({
+        title:"Edit income source",
+        fields:[
+          {name:"name", label:"Income source", value:income.name, maxLength:120, required:true, full:true},
+          ui.money("net_amount_cents", "Net amount per paycheck ($)", income.net_amount_cents),
+          {name:"frequency", label:"Pay frequency", type:"select", value:income.frequency, options:frequencies},
+          {name:"next_payday", label:"Next payday", type:"date", value:income.next_payday, required:true},
+          {name:"end_date", label:"Last scheduled payday (optional)", type:"date", value:income.end_date}
+        ],
+        onSubmit:values => ui.request(endpoint, {method:"PATCH", data:{...values, end_date:values.end_date || null}})
+      }, event.currentTarget);
+      if (saved) await ui.refreshAfterSave(refresh,statusBox,"Income source updated.");
     }, true);
-    addSmallButton(item, "Temporary amount override", async () => {
-      const startDate = prompt("Override start date (YYYY-MM-DD):");
-      if (!startDate) return;
-      const endDate = prompt("Override end date (YYYY-MM-DD, inclusive; use the same date for one payday):", startDate);
-      if (!endDate) return;
-      const amount = prompt("Temporary net amount per paycheck in dollars:", (income.net_amount_cents / 100).toFixed(2));
-      if (amount === null) return;
-      const reason = prompt("Reason (optional, e.g. bonus or reduced hours):", "") ?? "";
-      try {
-        await api("/api/income-sources/" + income.id + "/amount-overrides", {method:"POST", body:JSON.stringify({
-          start_date:startDate, end_date:endDate, amount_cents:centsFromInput(amount), reason
-        })});
-        await refresh(); showStatus("Temporary amount override saved.");
-      } catch (error) { showStatus(error.message, true); }
+    addSmallButton(item, "Temporary amount override", async (event) => {
+      const saved = await ui.dialog({
+        title:"Set a temporary paycheck amount",
+        description:income.name + ". Use the same start and end date for one paycheck.",
+        fields:[
+          {name:"start_date", label:"Start date", type:"date", required:true},
+          {name:"end_date", label:"End date (inclusive)", type:"date", required:true},
+          ui.money("amount_cents", "Temporary amount ($)", income.net_amount_cents),
+          {name:"reason", label:"Reason (optional)", maxLength:200}
+        ],
+        onMount:controls => controls.start_date.input.addEventListener("change", () => {
+          const start = controls.start_date.input.value;
+          controls.end_date.input.min = start;
+          if (!controls.end_date.input.value) controls.end_date.input.value = start;
+        }),
+        onSubmit:values => ui.request(overridesEndpoint, {method:"POST", data:values})
+      }, event.currentTarget);
+      if (saved) await ui.refreshAfterSave(refresh,statusBox,"Temporary amount override saved.");
     }, true);
-    addSmallButton(item, "Manage overrides", async () => {
-      try {
-        const overrides = await api("/api/income-sources/" + income.id + "/amount-overrides");
-        if (!overrides.length) { showStatus("No temporary overrides are set for " + income.name + "."); return; }
-        const choices = overrides.map(x => x.id + ": " + x.start_date + " to " + x.end_date + " · " + dollars(x.amount_cents) + (x.reason ? " · " + x.reason : "")).join("\
-");
-        const selected = prompt("Saved temporary overrides (enter an ID to delete one):\
-" + choices);
-        if (!selected) return;
-        await api("/api/income-sources/" + income.id + "/amount-overrides/" + Number(selected), {method:"DELETE"});
-        await refresh(); showStatus("Temporary amount override deleted.");
-      } catch (error) { showStatus(error.message, true); }
+    addSmallButton(item, "Manage overrides", async (event) => {
+      const button = event.currentTarget;
+      const overrides = await ui.request(overridesEndpoint);
+      if (!overrides.length) {
+        showStatus("No temporary overrides are set for " + income.name + ".");
+        return;
+      }
+      const deleted = await ui.dialog({
+        title:"Remove a temporary override",
+        description:"The regular paycheck amount will apply for the selected dates.",
+        fields:[{name:"id", label:"Saved override", type:"select", required:true, full:true,
+          options:[{value:"", label:"Choose an override"}, ...overrides.map(row => ({
+            value:row.id, label:row.start_date + " to " + row.end_date + " · " + dollars(row.amount_cents) +
+              (row.reason ? " · " + row.reason : "")
+          }))]}],
+        submitLabel:"Remove override", destructive:true,
+        onSubmit:values => ui.request(overridesEndpoint + "/" + values.id, {method:"DELETE"})
+      }, button);
+      if (deleted) await ui.refreshAfterSave(refresh,statusBox,"Temporary amount override removed.");
     }, true);
     addSmallButton(item, income.active ? "Deactivate income" : "Reactivate income", async () => {
       try {
@@ -541,55 +450,25 @@ function renderIncome(incomes) {
         await refresh(); showStatus("Income source status updated.");
       } catch (error) { showStatus(error.message, true); }
     }, true);
-    addSmallButton(item, "Delete income", async () => {
-      if (!confirm("Permanently delete income source " + income.name + "?")) return;
-      try {
-        await api("/api/income-sources/" + income.id, {method:"DELETE"});
-        await refresh(); showStatus("Income source deleted.");
-      } catch (error) { showStatus(error.message, true); }
+    addSmallButton(item, "Delete income", async (event) => {
+      const deleted = await ui.confirmAction({
+        title:"Delete " + income.name + "?",
+        description:"This removes future paychecks from the forecast. Existing ledger entries remain.",
+        submitLabel:"Delete income", destructive:true,
+        onSubmit:() => ui.request(endpoint, {method:"DELETE"})
+      }, event.currentTarget);
+      if (deleted) await ui.refreshAfterSave(refresh,statusBox,"Income source deleted.");
     }, true);
     incomeList.appendChild(item);
   }
   if (!incomes.length) emptyList(incomeList, "No income sources yet.");
 }
 async function refresh() {
-  [people] = await Promise.all([api("/api/people")]);
+  const [members, incomes] = await Promise.all([api("/api/people"), api("/api/income-sources")]);
+  people = members;
   renderPeople();
-  const incomes = await api("/api/income-sources");
   renderIncome(incomes);
-  try {
-    const settings = await api("/api/household/settings");
-    document.getElementById("settings-cash").value = "";
-    const weekInput = document.getElementById("settings-cash-week");
-    const today = new Date();
-    weekInput.value = today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
-    weekInput.max = weekInput.value;
-    const confirmation = document.getElementById("cash-confirmation-status");
-    if (settings.starting_cash_confirmed_at) {
-      confirmation.textContent = "Last confirmed "+settings.starting_cash_confirmed_at+" · as of "+settings.starting_cash_effective_week+" · balance "+(settings.starting_cash_cents/100).toLocaleString(undefined,{style:"currency",currency:"USD"})+(settings.starting_cash_is_stale?" · OUT OF DATE — please confirm the current balance.":".");
-      confirmation.style.color = settings.starting_cash_is_stale ? "#b91c1c" : "#166534";
-    } else {
-      confirmation.textContent = "No cash balance has been confirmed yet. Set the amount and date to establish your first snapshot.";
-      confirmation.style.color = "#b91c1c";
-    }
-  } catch (error) { showStatus("Could not load household settings: " + error.message, true); }
 }
-document.getElementById("settings-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const button = form.querySelector("button");
-  button.disabled = true;
-  try {
-    await api("/api/household/settings", {method:"PATCH", body:JSON.stringify({
-      starting_cash_cents:Math.round(Number(form.elements.starting_cash.value)*100),
-      starting_cash_as_of_date:form.elements.starting_cash_as_of_date.value,
-      starting_cash_includes_scheduled_activity:form.elements.scheduled_included.checked
-    })});
-    await refresh();
-    showStatus("Household settings saved. Cash snapshot recorded for the selected date.");
-  } catch (error) { showStatus(error.message, true); }
-  finally { button.disabled = false; }
-});
 document.getElementById("person-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -624,14 +503,12 @@ document.getElementById("income-form").addEventListener("submit", async (event) 
     form.reset();
     form.elements.frequency.value = "biweekly";
     form.elements.active.checked = active;
-    await refresh();
-    showStatus("Income source saved.");
+    form.closest("details").open = false;
+    await ui.refreshAfterSave(refresh,statusBox,"Income source saved.");
   } catch (error) { showStatus(error.message, true); }
   finally { button.disabled = false; }
 });
-const today = new Date();
-document.getElementById("income-next").value =
-  [today.getFullYear(), String(today.getMonth()+1).padStart(2,"0"), String(today.getDate()).padStart(2,"0")].join("-");
+document.getElementById("income-next").value = ui.localDate();
 refresh().catch((error) => showStatus("Could not load saved household data: " + error.message, true));
 </script></body></html>"""
 

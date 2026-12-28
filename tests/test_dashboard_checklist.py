@@ -127,9 +127,9 @@ def test_checklist_validation_and_page(tmp_path, monkeypatch):
     page = client.get("/checklist")
     assert page.status_code == 200
     assert "Payday Checklist" in page.text
-    assert "generated automatically" in page.text
+    assert "Record cash activity in Activity" in page.text
     assert 'id="checklist-pagination"' in page.text
-    assert "const PAGE_SIZE=10" in page.text
+    assert "const pageSize=10" in page.text
 
 
 def test_dashboard_summarizes_saved_household_and_plan(tmp_path, monkeypatch):
@@ -248,10 +248,12 @@ def test_dashboard_savings_progress_uses_per_period_contributions_and_handles_on
 
     page = client.get("/")
     assert page.status_code == 200
-    assert "x.contribution_per_period_cents||0" in page.text
-    assert "per pay period" in page.text
-    assert 'const ongoing=x.target_amount_cents===0' in page.text
-    assert "x.weekly_target_cents||0" not in page.text
+    assert 'id="goals"' in page.text
+    script = client.get("/ui/dashboard.js").text
+    assert "row.contribution_per_period_cents" in script
+    assert "goal per pay period" in script
+    assert "deadline_shortfall_cents" in script
+    assert "weekly_target_cents" not in script
 
 
 def test_checklist_and_reminders_follow_skipped_bill_occurrences(tmp_path, monkeypatch):

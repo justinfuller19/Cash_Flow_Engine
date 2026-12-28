@@ -55,9 +55,9 @@ def test_management_pages_show_delete_controls(tmp_path, monkeypatch):
     client = client_for(tmp_path, monkeypatch)
     assert "Delete member" in client.get("/setup").text
     assert "Delete income" in client.get("/setup").text
-    assert 'Delete "+(kind==="bills"?"bill":"debt")' in client.get("/bills").text
+    assert "submitLabel:bill ?" in client.get("/bills").text
     assert "Delete goal" in client.get("/savings").text
-    assert 'el("button","edit","Delete")' in client.get("/transactions").text
+    assert "Delete this transaction?" in client.get("/ui/transactions.js").text
     planner = client.get("/planner", follow_redirects=False)
     assert planner.status_code == 307
     assert planner.headers["location"] == "/checklist"

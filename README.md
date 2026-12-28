@@ -53,6 +53,13 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 Open <http://127.0.0.1:8000> for the dashboard, <http://127.0.0.1:8000/setup> for household and income setup, <http://127.0.0.1:8000/bills> for bills and debts, <http://127.0.0.1:8000/savings> for savings goals, <http://127.0.0.1:8000/checklist> for actual actions, <http://127.0.0.1:8000/transactions> for account activity, and <http://127.0.0.1:8000/categories> to manage transaction categories, <http://127.0.0.1:8000/pay-periods> for the rolling forecast, and <http://127.0.0.1:8000/settings-data> for backups and the protected data reset. Explore the API at <http://127.0.0.1:8000/docs>.
 
+## Daily cash workflow
+
+Confirm current cash on Home. The dashboard shows your recorded cash, what the forecast needs you to keep, your period-end buffer, and cash available for spending or extra debt payments. Record spending, income, and debt payments in Activity, and record savings transfers in Savings Goals or the payday checklist. Activity separates future-dated and legacy entries from recorded cash.
+
+The pay-period forecast shows dated shortfalls and lets you edit or skip one bill occurrence. Change the recurring schedule from Bills & Debt. See [the interface guide](docs/UI_REFRESH_PROGRESS.md) for dialog behavior, navigation, and reconciliation.
+
+
 ## Household accounts and access
 
 On first launch, open the app and create a household account at `/register`. Each household shares one username/email and password; partners do not need separate user accounts. Additional households can register on the same server, and each household's financial records are stored in a separate SQLite database file. Existing records remain in the original `CASHFLOW_DB_PATH` database and are assigned to the first household created.
@@ -109,4 +116,4 @@ Household members and income sources can be added, edited, and deactivated/react
 
 ### Deleting records
 
-Household members, income sources, bills, debt accounts, savings goals, transactions, and saved payday plans can be permanently removed from their management pages. The browser asks for confirmation first. Removing a household member also removes their income sources; removing a saved payday plan also removes its checklist items. Historical plan line items and ledger transactions are not automatically removed when unrelated setup records are deleted. Back up the database before cleanup.
+Management pages ask for in-app confirmation before removing household members, income sources, bills, debt accounts, savings goals, or transactions. Removing a household member also removes their income sources. Existing ledger history remains when unrelated setup records are removed. Historical payday plans remain available through the compatibility API.

@@ -284,4 +284,4 @@ The forecast reconciles early paychecks once, keeps partial bills and card payme
 
 ## Protected rolling cash update
 
-The owner-approved rules in [the pay-period specification](PAY_PERIOD_FORECAST_SPEC.md) supersede the historical soft-target and automatic-posting sections above. This change is proposed in the protected rolling cash PR.
+The owner-approved rules in [the pay-period specification](PAY_PERIOD_FORECAST_SPEC.md) supersede the historical soft-target and automatic-posting sections above. The protected rolling cash model was merged in PR #58.

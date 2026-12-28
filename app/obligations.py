@@ -288,13 +288,13 @@ button:disabled{opacity:.55}.toggle{background:#475569;margin:4px 0}.status{padd
 .status[hidden]{display:none}.list{padding:0;list-style:none}.list li{padding:12px 0;border-top:1px solid #e2e8f0;overflow-wrap:anywhere}
 .title{font-weight:700}.detail{color:#5c687a;font-size:.9rem;margin-top:4px}
 </style></head><body><main>
-<a href="/">← Dashboard</a><h1>Bills & Debt</h1>
-<p class="muted">Track recurring bills and credit-card or loan balances. Money is entered as dollars here and stored as integer cents. Saving a record does not pay it.</p>
+<h1>Bills &amp; Debt</h1>
+<p class="muted">Manage recurring obligations and debt balances used by the forecast. Record payments you’ve made in Activity.</p>
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 <div class="grid">
 <section class="card"><h2>Recurring bills</h2>
-<p class="muted">Editing a bill here changes its recurring schedule for future due dates. To change or skip one due date only, use the bill controls in the pay-period forecast.</p>
-<form id="bill-form">
+<p class="muted">Editing a bill here changes its recurring schedule for future due dates. Change or skip a single due date in the <a href="/pay-periods">pay-period forecast</a>.</p>
+<details class="cfe-add-form"><summary>Add a bill</summary><form id="bill-form">
 <label for="bill-name">Bill name</label><input id="bill-name" name="name" maxlength="120" required placeholder="Rent, electricity, internet">
 <label for="bill-amount">Expected amount ($)</label><input id="bill-amount" name="amount" type="number" min="0" step="0.01" required>
 <label for="bill-date">Next due date</label><input id="bill-date" name="next_due_date" type="date" required>
@@ -304,10 +304,10 @@ button:disabled{opacity:.55}.toggle{background:#475569;margin:4px 0}.status{padd
 <option value="housing">Housing</option><option value="utilities">Utilities</option><option value="transportation">Transportation</option><option value="insurance">Insurance</option><option value="subscriptions">Subscriptions</option><option value="food">Food</option><option value="other" selected>Other</option></select>
 <label for="bill-window">Flexible window (days)</label><input id="bill-window" name="flexible_window_days" type="number" min="0" max="31" step="1" value="0" required>
 <label><input name="autopay" type="checkbox" style="width:auto"> Paid by autopay</label>
-<button type="submit">Save bill</button></form>
+<button type="submit">Save bill</button></form></details>
 <ul id="bills" class="list"><li>Loading bills…</li></ul></section>
 <section class="card"><h2>Credit cards & debts</h2>
-<form id="debt-form">
+<details class="cfe-add-form"><summary>Add a debt</summary><form id="debt-form">
 <label for="debt-name">Account name</label><input id="debt-name" name="name" maxlength="120" required placeholder="Credit card, auto loan">
 <label for="debt-balance">Current balance ($)</label><input id="debt-balance" name="balance" type="number" min="0" step="0.01" required>
 <label for="debt-minimum">Minimum payment ($)</label><input id="debt-minimum" name="minimum" type="number" min="0" step="0.01" required>
@@ -318,10 +318,11 @@ button:disabled{opacity:.55}.toggle{background:#475569;margin:4px 0}.status{padd
 <label for="debt-apr">APR (%)</label><input id="debt-apr" name="apr_percent" type="number" min="0" max="1000" step="0.01" required>
 <label for="debt-interest-date">Next interest date (defaults to payment due day)</label><input id="debt-interest-date" name="interest_date" type="date">
 <label for="debt-date">Next payment due date</label><input id="debt-date" name="next_due_date" type="date" required>
-<button type="submit">Save debt</button></form>
+<button type="submit">Save debt</button></form></details>
 <ul id="debts" class="list"><li>Loading debts…</li></ul></section>
 </div></main>
 <script>
+const ui=window.CashFlowUI;
 const box=document.getElementById("status");
 function message(text,error=false){box.textContent=text;box.classList.toggle("error",error);box.hidden=false;}
 function cents(value){const n=Number(value);if(!Number.isFinite(n)||n<0)throw Error("Enter a valid non-negative amount.");return Math.round((n+Number.EPSILON)*100);}
@@ -335,36 +336,61 @@ const detail=kind==="bills"?r.category+" · "+r.frequency+" · due "+(r.next_due
 "Minimum "+dollars(r.minimum_payment_cents)+ " · extra priority "+r.extra_payment_priority+" · "+r.apr_percent+"% APR · interest "+(r.interest_date||"not set")+" · payment due "+(r.next_due_date||"not set");
 li.appendChild(el("div","detail",detail+(r.active?"":" · inactive")));
 const edit=el("button","toggle",kind==="bills"?"Edit bill":"Edit debt");edit.type="button";
-edit.addEventListener("click",async()=>{
-try{
-if(kind==="bills"){
-const name=prompt("Bill name:",r.name);if(name===null)return;
-const amount=prompt("Amount in dollars:",(r.amount_cents/100).toFixed(2));if(amount===null)return;
-const due=prompt("Next due date YYYY-MM-DD:",r.next_due_date||"");if(due===null)return;
-const frequency=prompt("Frequency (weekly, biweekly, monthly, every_two_months, quarterly, every_four_months, every_six_months, yearly, irregular):",r.frequency);if(frequency===null)return;
-const category=prompt("Category:",r.category);if(category===null)return;
-const window=prompt("Flexible window in days:",String(r.flexible_window_days));if(window===null)return;
-const autopayText=prompt("Autopay true or false:",String(r.autopay));if(autopayText===null)return;
-if(!["true","false"].includes(autopayText.trim().toLowerCase()))throw Error("Autopay must be true or false.");
-await api("/api/bills/"+r.id,{method:"PATCH",body:JSON.stringify({name:name.trim(),amount_cents:cents(amount),next_due_date:due,frequency:frequency.trim(),category:category.trim(),flexible_window_days:Number(window),autopay:autopayText.trim().toLowerCase()==="true"})});
-}else{
-const name=prompt("Debt name:",r.name);if(name===null)return;
-const balance=prompt("Current balance in dollars:",(r.balance_cents/100).toFixed(2));if(balance===null)return;
-const minimum=prompt("Minimum payment in dollars:",(r.minimum_payment_cents/100).toFixed(2));if(minimum===null)return;
-const priority=prompt("Extra payment priority (lowest first)",r.extra_payment_priority);if(priority===null)return;
-const method=prompt("Interest estimate (monthly, daily_simple, off)",r.interest_method);if(method===null)return;
-const apr=prompt("APR percent:",String(r.apr_percent));if(apr===null)return;
-const due=prompt("Next payment due date YYYY-MM-DD:",r.next_due_date||"");if(due===null)return;
-const interest=prompt("Next interest date YYYY-MM-DD (leave blank if unknown):",r.interest_date||"");if(interest===null)return;
-await api("/api/debts/"+r.id,{method:"PATCH",body:JSON.stringify({name:name.trim(),balance_cents:cents(balance),minimum_payment_cents:cents(minimum),extra_payment_priority:Number(priority),interest_method:method,apr_percent:Number(apr),next_due_date:due,interest_date:interest||null})});
-}
-await refresh();message((kind==="bills"?"Bill":"Debt")+" updated.");
-}catch(e){message(e.message,true);}
-});li.appendChild(edit);
-addToggle(li,"/api/"+(kind==="bills"?"bills":"debts")+"/"+r.id,r.active,kind==="bills"?"Bill":"Debt");
-const remove=el("button","toggle","Delete "+(kind==="bills"?"bill":"debt"));remove.type="button";remove.addEventListener("click",async()=>{if(!confirm("Permanently delete "+r.name+"?"))return;remove.disabled=true;try{await api("/api/"+(kind==="bills"?"bills":"debts")+"/"+r.id,{method:"DELETE"});await refresh();message((kind==="bills"?"Bill":"Debt")+" deleted.");}catch(e){message(e.message,true);remove.disabled=false;}});li.appendChild(remove);list.appendChild(li);}}
+const bill = kind === "bills";
+const endpoint = "/api/" + kind + "/" + r.id;
+edit.addEventListener("click", async event => {
+  const optionList = id => Array.from(document.getElementById(id).options,
+    option => ({value:option.value, label:option.textContent}));
+  const fields = [{name:"name", label:bill ? "Bill name" : "Account name", value:r.name,
+    maxLength:120, required:true, full:true}];
+  if (bill) {
+    fields.push(
+      ui.money("amount_cents", "Expected amount ($)", r.amount_cents),
+      {name:"next_due_date", label:"Next due date", type:"date", required:true, value:r.next_due_date},
+      {name:"frequency", label:"Recurrence", type:"select", value:r.frequency, options:optionList("bill-frequency")},
+      {name:"category", label:"Category", value:r.category, maxLength:40, required:true},
+      {name:"flexible_window_days", label:"Flexible window (days)", type:"number", min:0, max:31,
+        value:r.flexible_window_days, required:true, parse:Number},
+      {name:"autopay", label:"Paid by autopay", type:"checkbox", value:r.autopay}
+    );
+  } else {
+    fields.push(
+      ui.money("balance_cents", "Recorded balance ($)", r.balance_cents),
+      ui.money("minimum_payment_cents", "Minimum payment ($)", r.minimum_payment_cents),
+      {name:"next_due_date", label:"Next payment due date", type:"date", value:r.next_due_date, required:true},
+      {name:"apr_percent", label:"APR (%)", type:"number", min:0, max:1000, step:0.01,
+        value:r.apr_percent, required:true, parse:Number},
+      {name:"interest_method", label:"Interest estimate", type:"select", value:r.interest_method,
+        options:optionList("debt-interest-method")},
+      {name:"interest_date", label:"Next interest date (optional)", type:"date", value:r.interest_date,
+        help:"Defaults to the payment due day."},
+      {name:"extra_payment_priority", label:"Extra payment priority", type:"number", min:0,
+        value:r.extra_payment_priority, required:true, parse:Number, help:"Lowest number comes first when order is manual."}
+    );
+  }
+  const result = await ui.dialog({
+    title:bill ? "Edit bill" : "Edit debt", fields,
+    onSubmit:values => ui.request(endpoint, {method:"PATCH", data:bill ? values :
+      {...values, interest_date:values.interest_date || null}})
+  }, event.currentTarget);
+  if (result) await ui.refreshAfterSave(refresh,box,bill ? "Bill updated." : "Debt updated.");
+});
+li.appendChild(edit);
+addToggle(li,endpoint,r.active,bill ? "Bill" : "Debt");
+const remove=el("button","cfe-secondary",bill ? "Delete bill" : "Delete debt");
+remove.type="button";
+remove.addEventListener("click",async event=>{
+  const result=await ui.confirmAction({
+    title:"Delete " + r.name + "?",
+    description:"This removes the obligation from future forecasts. Recorded transactions remain.",
+    submitLabel:bill ? "Delete bill" : "Delete debt", destructive:true,
+    onSubmit:() => ui.request(endpoint,{method:"DELETE"})
+  },event.currentTarget);
+  if(result)await ui.refreshAfterSave(refresh,box,bill ? "Bill deleted." : "Debt deleted.");
+});
+li.appendChild(remove);list.appendChild(li);}}
 async function refresh(){const [b,d]=await Promise.all([api("/api/bills"),api("/api/debts")]);render(document.getElementById("bills"),b,"bills");render(document.getElementById("debts"),d,"debts");}
-function bindForm(id,url,convert,success){const form=document.getElementById(id);form.addEventListener("submit",async(e)=>{e.preventDefault();const button=form.querySelector("button");button.disabled=true;try{await api(url,{method:"POST",body:JSON.stringify(convert(form))});form.reset();await refresh();message(success);}catch(err){message(err.message,true);}finally{button.disabled=false;}});}
+function bindForm(id,url,convert,success){const form=document.getElementById(id);form.addEventListener("submit",async(e)=>{e.preventDefault();const button=form.querySelector("button");button.disabled=true;try{await api(url,{method:"POST",body:JSON.stringify(convert(form))});form.reset();form.closest("details").open=false;await ui.refreshAfterSave(refresh,box,success);}catch(err){message(err.message,true);}finally{button.disabled=false;}});}
 bindForm("bill-form","/api/bills",f=>({name:f.elements.name.value.trim(),amount_cents:cents(f.elements.amount.value),next_due_date:f.elements.next_due_date.value,frequency:f.elements.frequency.value,category:f.elements.category.value,flexible_window_days:Number(f.elements.flexible_window_days.value),autopay:f.elements.autopay.checked}),"Bill saved.");
 bindForm("debt-form","/api/debts",f=>({name:f.elements.name.value.trim(),balance_cents:cents(f.elements.balance.value),minimum_payment_cents:cents(f.elements.minimum.value),extra_payment_priority:Number(f.elements.extra_payment_priority.value),interest_method:f.elements.interest_method.value,apr_percent:Number(f.elements.apr_percent.value),next_due_date:f.elements.next_due_date.value,interest_date:f.elements.interest_date.value||null}),"Debt saved.");
 refresh().catch(e=>message("Could not load saved records: "+e.message,true));

@@ -170,34 +170,58 @@ def update_household_settings(body: HouseholdSettingsUpdate):
 
 @router.get("/pay-period-settings", response_class=HTMLResponse)
 def pay_period_settings_page():
-    """Edit the household paycheck grouping window."""
+    """Edit the household's forecast controls."""
     return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pay Period Settings · CashFlow Engine</title></head><body><main>
+<title>Pay Period Settings · CashFlow Engine</title>
+<style>
+body{padding:24px 16px 48px}main{max-width:900px}
+.forecast-setting-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:18px;margin-bottom:16px}
+.forecast-setting-grid :is(input,select){width:100%}.forecast-setting-grid p{margin:6px 0 0}
+#pay-period-settings-status{padding:10px;margin:12px 0 0}
+</style></head><body><main>
 <h1>Pay Period Settings</h1>
-<p class="muted">Choose how close together household paychecks must be to belong to one pay group. The default is 2 calendar days.</p>
-<section class="card">
-<form id="pay-period-settings-form">
-<label for="end-of-period-target">Minimum period-end buffer ($)</label>
-<input id="end-of-period-target" name="end_of_period_target_cents" type="number" min="0" step="0.01" required>
-<label for="extra-debt-order">Extra debt payments</label>
-<select id="extra-debt-order" name="extra_debt_order">
+<section class="card"><form id="pay-period-settings-form">
+<div class="forecast-setting-grid">
+<div><label for="end-of-period-target">Minimum period-end buffer ($)</label>
+<input id="end-of-period-target" name="end_of_period_target_cents" type="number" min="0" step="0.01" required aria-describedby="buffer-help">
+<p class="muted" id="buffer-help">The forecast protects this cash balance at the end of each pay period.</p></div>
+<div><label for="extra-debt-order">Extra debt payment order</label>
+<select id="extra-debt-order" name="extra_debt_order" aria-describedby="order-help">
 <option value="avalanche">Highest APR first</option><option value="snowball">Smallest balance first</option>
 <option value="manual">Priority set in Bills &amp; Debt</option>
-</select>
-<label for="paycheck-group-window">Group paychecks within (calendar days)</label>
-<input id="paycheck-group-window" name="paycheck_group_window_days" type="number" min="0" max="14" step="1" required>
-<p class="muted">Each paycheck is compared with the first paycheck in its group, not the previous paycheck. This prevents a chain of paydays from stretching a group. A group’s pay period starts on its last payday; the next period starts on the next group’s last payday.</p>
-<button type="submit">Save setting</button>
-</form>
-<p id="pay-period-settings-status" class="muted" role="status">Loading setting…</p>
+</select><p class="muted" id="order-help">Recommendations use the same available cash as spending.</p></div>
+<div><label for="paycheck-group-window">Group paychecks within (days)</label>
+<input id="paycheck-group-window" name="paycheck_group_window_days" type="number" min="0" max="14" step="1" required aria-describedby="window-help">
+<p class="muted" id="window-help">Compare each payday with the first paycheck in its group. The period starts on the last payday in that group.</p></div>
+</div><button id="save-forecast-settings" type="submit" disabled>Save settings</button>
+</form><p id="pay-period-settings-status" class="status" role="status">Loading settings…</p>
 </section></main>
 <script>
-const field=document.getElementById("paycheck-group-window");
-const targetField=document.getElementById("end-of-period-target");
-const debtOrder=document.getElementById("extra-debt-order");
+const ui=window.CashFlowUI;
+const form=document.getElementById("pay-period-settings-form");
+const save=document.getElementById("save-forecast-settings");
 const status=document.getElementById("pay-period-settings-status");
-async function loadSetting(){const r=await fetch("/api/household/settings");const d=await r.json();if(!r.ok)throw Error(d.detail||"Could not load settings.");field.value=d.paycheck_group_window_days??2;targetField.value=((d.end_of_period_target_cents??0)/100).toFixed(2);debtOrder.value=d.extra_debt_order;status.textContent="Current grouping window: "+field.value+" day(s).";}
-document.getElementById("pay-period-settings-form").addEventListener("submit",async e=>{e.preventDefault();const r=await fetch("/api/household/settings",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({paycheck_group_window_days:Number(field.value),end_of_period_target_cents:Math.round(Number(targetField.value)*100),extra_debt_order:debtOrder.value})});const d=await r.json();if(!r.ok){status.textContent=d.detail||"Could not save setting.";return;}field.value=d.paycheck_group_window_days;targetField.value=(d.end_of_period_target_cents/100).toFixed(2);status.textContent="Saved. Paychecks within "+d.paycheck_group_window_days+" calendar day(s) of the first payday are grouped together.";});
-loadSetting().catch(e=>status.textContent=e.message);
+async function loadSettings(){
+ const data=await ui.request("/api/household/settings");
+ form.elements.paycheck_group_window_days.value=data.paycheck_group_window_days;
+ form.elements.end_of_period_target_cents.value=(data.end_of_period_target_cents/100).toFixed(2);
+ form.elements.extra_debt_order.value=data.extra_debt_order;
+ save.disabled=false;
+ ui.feedback(status,"");
+}
+form.addEventListener("submit",async event=>{
+ event.preventDefault();
+ save.disabled=true;
+ try{
+  await ui.request("/api/household/settings",{method:"PATCH",data:{
+   paycheck_group_window_days:Number(form.elements.paycheck_group_window_days.value),
+   end_of_period_target_cents:ui.cents(form.elements.end_of_period_target_cents.value),
+   extra_debt_order:form.elements.extra_debt_order.value
+  }});
+  ui.feedback(status,"Forecast settings saved.");
+ }catch(error){ui.feedback(status,error.message,true);}
+ finally{save.disabled=false;}
+});
+loadSettings().catch(error=>ui.feedback(status,error.message,true));
 </script></body></html>"""
